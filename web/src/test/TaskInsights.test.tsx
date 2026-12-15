@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { screen } from '@testing-library/react';
-import type { HistoryEntry, Task } from '@/api/types';
+import type { HistoryEntry, Task, TaskLink } from '@/api/types';
+import { blockerIds, isBlocking } from '@/features/links/linkTypes';
 import { AttentionBanners, DeliveryCard, StatusStepper } from '@/features/tasks/TaskInsights';
 import { renderApp } from './render';
 import '@testing-library/jest-dom/vitest';
@@ -59,5 +60,43 @@ describe('TaskInsights', () => {
     unmount();
     const { container } = renderApp(<AttentionBanners task={task()} onAnswer={() => {}} />);
     expect(container.textContent).toBe('');
+  });
+
+  it('依赖被替代时按服务端的 blocking 判断，并提示「已由 X 替代」', () => {
+    const replaced = task({
+      blocked: true,
+      links: [
+        // 已撤销的依赖被 BOS-7 替代，BOS-7 还没做完：仍挡着，提示替代者
+        { type: 'depends_on', direction: 'out', task: 'BOS-4', title: '旧方案', status: 'CANCELLED', kind: 'task', actor: 'david', created_at: '', blocking: true, replaced_by: ['BOS-7'] },
+        // 被替代且替代者已完成：不挡
+        { type: 'depends_on', direction: 'out', task: 'BOS-5', title: '已接手完成', status: 'CANCELLED', kind: 'task', actor: 'david', created_at: '', blocking: false, replaced_by: ['BOS-8'] },
+      ],
+    });
+    renderApp(<AttentionBanners task={replaced} onAnswer={() => {}} />);
+    expect(screen.getByText('旧方案')).toBeInTheDocument();
+    expect(screen.getByText('已由 BOS-7 替代')).toBeInTheDocument();
+    expect(screen.queryByText('已接手完成')).not.toBeInTheDocument();
+  });
+});
+
+describe('linkTypes', () => {
+  const dep = (over: Partial<TaskLink>): TaskLink =>
+    ({ type: 'depends_on', direction: 'out', task: 'BOS-4', title: 't', status: 'NEW', kind: 'task', actor: 'david', created_at: '', ...over });
+
+  it('blockerIds 列实际要等的任务（替代者优先），去重', () => {
+    expect(blockerIds([
+      dep({}),
+      dep({ task: 'BOS-5', status: 'CANCELLED', blocking: true, replaced_by: ['BOS-7'] }),
+      dep({ task: 'BOS-6', status: 'CANCELLED', blocking: true, replaced_by: ['BOS-7'] }),
+      dep({ task: 'BOS-9', status: 'CANCELLED', blocking: false, replaced_by: ['BOS-10'] }),
+      dep({ task: 'BOS-11', status: 'DONE' }),
+      dep({ direction: 'in', task: 'BOS-12' }),
+    ])).toEqual(['BOS-4', 'BOS-7']);
+  });
+
+  it('没有 blocking 字段时按对端状态推（兼容）', () => {
+    expect(isBlocking(dep({ status: 'NEW' }))).toBe(true);
+    expect(isBlocking(dep({ status: 'VERIFIED' }))).toBe(false);
+    expect(isBlocking(dep({ type: 'replaces', status: 'NEW' }))).toBe(false);
   });
 });

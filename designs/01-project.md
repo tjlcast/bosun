@@ -12,11 +12,13 @@
     task_seq    :: non_neg_integer(), %% 已分配的最大任务序号（见 02）
     archived    :: boolean(),
     created_at  :: integer(),         %% ms
-    updated_at  :: integer()
+    updated_at  :: integer(),
+    org_id      :: binary() | undefined,           %% 所属组织（13）；undefined = 升级前的孤儿项目
+    milestone_seq :: non_neg_integer() | undefined %% milestone 序号（14）
 }).
 ```
 
-对外 JSON（`bosun_json:project_to_map/1`）：`key name description task_count archived created_at updated_at`。`task_count` 是**已分配序号数**（任务不支持删除，两者相等）。
+对外 JSON（`bosun_json:project_to_map/1`）：`key name description task_count archived org_id active_milestone created_at updated_at`（`active_milestone` 是进行中的 milestone 摘要或 null，见 14）。`task_count` 是**已分配序号数**（任务不支持删除，两者相等）。
 
 ### Key 规则
 

@@ -35,7 +35,7 @@ actor      + org_id · user_id   （人 = 用户本人；Agent = 用的哪把 ke
 - 密码：`crypto:pbkdf2_hmac(sha256, Pw, Salt, 120000, 32)`，存 `{pbkdf2_sha256, Iter, Salt, Hash}`；比较用 `crypto:hash_equals/2`。最短 8 位。
 - 会话 token：32 字节随机，base64url；表里只存 sha256。30 天不活动过期；登录时顺手清掉该用户过期会话。
 - API Key：`bsk_` + 40 位十六进制（20 字节随机）。**只在创建 / 轮换时返回一次**；表里存 sha256 与前缀。撤销 = 写 `revoked_at`，不删（历史可查）。轮换只替换秘密值并保留权限配置与 `created_at`，写 `rotated_at` 并清空 `last_used_at`；旧秘密值立即失效。`last_used_at` 每分钟最多写一次。
-  - `scopes`：`read` / `write` / `manage` 的有序集合；新 key 缺省只读。`*` 与缺失 `scopes` 的旧 key 表示全量权限。`identify` / `whoami` 始终可用。
+  - `scopes`：`read` / `write` / `manage` 的有序集合；新 key 缺省只读。`*` 与缺失 `scopes` 的旧 key 表示全量权限；三者互不隐含（只有 `write` 的 key 不能读）。`identify` / `whoami`（REST 的 `GET /auth/me`）始终可用。MCP 与 REST 同一套判断，见 §4.1。
   - `project_keys`：项目 key 白名单；`undefined` / 空列表 / 含 `*` 表示组织内全部项目。不可见项目按 `not_found` 处理——任务、检索、BQL 之外，项目列表 / 详情 / 修改与导出也只给白名单里的（`bosun_scope:project_allowed/1`）。
   - `last_used_at`、会话的 `last_seen_at`、用户的 `last_login_at` 都在事务里**重读再写**：脏写整条记录会把并发的撤销 / 轮换 / 登出 / 停用覆盖回去（撤销了的 key 又活过来）。
   - `expires_at`：未来 Unix 毫秒时间戳；到期认证返回 401。
@@ -70,7 +70,7 @@ actor      + org_id · user_id   （人 = 用户本人；Agent = 用的哪把 ke
 - `bosun_backup:export` 只导本组织（项目 / 任务 / 反馈 / 关联 / 筛选器 / 操作者）；`import` 把导入的项目 / 筛选器打上当前组织，`replace` 只清本组织的数据；用户 / 会话 / key 不进导出。
 - 作用域为 `undefined` 时以上全部退化为原行为——现有 eunit 不用改。
 
-写操作的署名：REST 一律用主体的显示名（body 里的 `actor` / `author` 不再采信）；MCP 仍是 `actor` 参数 > `identify` 名 > 自动名，同时把 key 主人记到 actor 表。
+写操作的署名：REST 一律用主体的显示名（body 里的 `actor` / `author` 不再采信）；MCP 用 `identify` 名 > 自动名（`actor` 参数只在系统作用域有效，绑定 key 的会话传了就拒，见下文；0.1.6 起工具 schema 也不再声明它），同时把 key 主人记到 actor 表。
 
 ## 4. HTTP（bosun_web）
 
@@ -85,7 +85,7 @@ actor      + org_id · user_id   （人 = 用户本人；Agent = 用的哪把 ke
 | 缺省 | 其余 `/api/v1/*` | Cookie 会话或 Bearer；通过后 `bosun_scope:set(P)`，并放进 `Req` 的 `bosun_principal` |
 | `admin` | `/api/v1/users*`、`/api/v1/org`、`/api/v1/export`、`/api/v1/import` | 同上且 role = admin，否则 403 |
 
-Bearer key 的 REST 写接口与 MCP 共用 scope：任务协作要求 `write`，项目 / 用户 / key / filter / 导入 / 改密要求 `manage`；不足返回 403 `forbidden_scope`。Cookie 会话仍代表用户本人，不按 key scope 降权。**没登记的非只读方法一律要 `manage`**（缺省拒绝）：以前缺省放行，而 key handler 只看有没有 `:id`，只读 key 可以 `POST /keys/:id` 轮换出别的 key 的明文。现在 `/keys`、`/keys/:id`（只 DELETE）、`/keys/:id/rotate`（只 POST）按路由 mode 分开。
+Bearer key 的 REST 接口与 MCP 共用 scope，语义与 `bosun_mcp:authorize_tool/2` 一致：**读接口（GET / HEAD）要求 `read`**，任务协作要求 `write`，项目 / 用户 / key / filter / 导入 / 改密要求 `manage`；`*` 或 scopes 未设置（旧 key）视为全部；`write` / `manage` **不隐含** `read`（要读就把 `read` 也勾上）。不足返回 403 `forbidden_scope`（`missing required scope: read` 等）。例外：`GET /auth/me`（相当于 MCP 的 `whoami`）与 `POST /auth/logout` 不要求 scope，`OPTIONS` 不碰数据也不查。0.1.6 之前读接口不查 scope，只有 `write` 的 key 也能读——这是行为变更。Cookie 会话仍代表用户本人，不按 key scope 降权。**没登记的非只读方法一律要 `manage`**（缺省拒绝）：以前缺省放行，而 key handler 只看有没有 `:id`，只读 key 可以 `POST /keys/:id` 轮换出别的 key 的明文。现在 `/keys`、`/keys/:id`（只 DELETE）、`/keys/:id/rotate`（只 POST）按路由 mode 分开。
 
 改密（`POST /auth/password`）与管理员重置密码会作废该用户的**全部会话**；自己改密的那个请求在响应里拿到新 Cookie。当前密码不对回 400 `field=current`（不是 401——401 只表示没登录 / 会话失效，前端据此跳登录页）。
 
@@ -105,7 +105,7 @@ POST   /api/v1/auth/password        {current, new}                             �
 GET    /api/v1/org  · PATCH {name}                                             （admin）
 GET    /api/v1/users · POST {email, name, password, role}                      （admin）
 PATCH  /api/v1/users/:id  {name, role, status, password}                       （admin；不能停用 / 降级最后一个 admin）
-GET    /api/v1/keys · POST {name} → 201 {key: "bsk_...", ...}（仅此一次）
+GET    /api/v1/keys · POST {name, scopes?, project_keys?, expires_at?} → 201 {key: "bsk_...", ...}（仅此一次）
 POST   /api/v1/keys/:id/rotate                                                   → 201 {key: "bsk_...", ...}（仅此一次）
 DELETE /api/v1/keys/:id                                                        → 204（撤销）
 ```

@@ -8,6 +8,7 @@
 -import(bosun_mcp, [reply/1, obj/1, str/1, arr/1, enum/2, int/1, bool/1, nested/2, actor/1, actor_kind/1]).
 
 -define(STATUSES, [<<"NEW">>, <<"IN_PROGRESS">>, <<"DONE">>, <<"VERIFIED">>, <<"REJECTED">>, <<"CANCELLED">>]).
+-define(FEEDBACK_KINDS, [<<"comment">>, <<"review">>, <<"question">>, <<"answer">>]).
 -define(PRIORITIES, [<<"low">>, <<"medium">>, <<"high">>]).
 
 tools() ->
@@ -79,8 +80,7 @@ create_task() ->
         {assignee, str(<<"Pre-assign an executor (e.g. another project's agent name). Whoever actually moves it to IN_PROGRESS becomes the assignee.">>)},
         {kind, enum([<<"task">>, <<"epic">>], <<"task (default) or epic. An epic is a goal whose steps are the tasks that point to it via `epic`; it has its own status, feedback and a derived progress.">>)},
         {epic, str(<<"Epic this task is a step of (epic task id, may be in another project). Not allowed when kind=epic.">>)},
-        {milestone, str(<<"Milestone (release) to schedule it in: id, name or \"active\". Omit to leave it in the backlog - a step of an epic then follows the epic's milestone.">>)},
-        {actor, str(<<"Override the session identity for this call (normally omit; call identify once instead)">>)}
+        {milestone, str(<<"Milestone (release) to schedule it in: id, name or \"active\". Omit to leave it in the backlog - a step of an epic then follows the epic's milestone.">>)}
     ]))#{required => [<<"project_key">>, <<"title">>]},
     beamai_mcp_types:make_tool(
         <<"create_task">>,
@@ -123,17 +123,23 @@ transition_task() ->
             {passed, bool(<<"Did all tests pass">>)},
             {summary, str(<<"Short result, e.g. \"27 eunit + 4 ct passed\"">>)}
         ], <<"Test evidence. Give it on DONE. The assignee may VERIFY their own task only with tests.passed=true here or on the last DONE.">>)},
-        {actor, str(<<"Override the session identity for this call (normally omit; call identify once instead)">>)}
+        {feedback, (nested([
+            {content, str(<<"Markdown text of the feedback entry">>)},
+            {kind, enum(?FEEDBACK_KINDS, <<"comment (default) | review | question | answer">>)}
+        ], <<"Optional feedback entry written atomically with the transition (e.g. the reason when rejecting / sending back / cancelling). "
+             "If the transition is refused, the feedback is not stored either, so retrying never duplicates it. "
+             "When `comment` is omitted the history note becomes `see <feedback id>`.">>))#{required => [<<"content">>]}}
     ]))#{required => [<<"task_id">>, <<"to">>]},
     beamai_mcp_types:make_tool(
         <<"transition_task">>,
-        <<"Move a task to a new status. Allowed: NEW->IN_PROGRESS (you become the assignee), IN_PROGRESS->DONE (give commits + tests), DONE->VERIFIED (the requester accepts; the assignee may self-verify only with passing tests recorded), DONE->IN_PROGRESS (requester sends it back), VERIFIED->IN_PROGRESS (reopen), NEW/IN_PROGRESS->REJECTED (assignee refuses the requirement; add a review feedback first), REJECTED->NEW (requester resubmits), NEW/IN_PROGRESS->CANCELLED (no longer needed or obsolete - not a rejection; say why in a comment feedback), CANCELLED->NEW (needed again). The requester can be a human or another project's agent.">>,
+        <<"Move a task to a new status. Allowed: NEW->IN_PROGRESS (you become the assignee), IN_PROGRESS->DONE (give commits + tests), DONE->VERIFIED (the requester accepts; the assignee may self-verify only with passing tests recorded), DONE->IN_PROGRESS (requester sends it back), VERIFIED->IN_PROGRESS (reopen), NEW/IN_PROGRESS->REJECTED (assignee refuses the requirement; give the reason as `feedback` with kind=review), REJECTED->NEW (requester resubmits), NEW/IN_PROGRESS->CANCELLED (no longer needed or obsolete - not a rejection; say why as `feedback` with kind=comment), CANCELLED->NEW (needed again). The requester can be a human or another project's agent.">>,
         Schema,
         fun(#{<<"task_id">> := Id, <<"to">> := To} = Args) ->
                 Opts = #{actor => actor(Args), actor_kind => actor_kind(Args),
                          comment => maps:get(<<"comment">>, Args, undefined),
                          commits => maps:get(<<"commits">>, Args, []),
-                         tests => maps:get(<<"tests">>, Args, undefined)},
+                         tests => maps:get(<<"tests">>, Args, undefined),
+                         feedback => maps:get(<<"feedback">>, Args, undefined)},
                 reply(bosun_task_status:transition(Id, To, Opts));
            (_) -> {error, <<"invalid arguments: task_id and to are required">>}
         end).
@@ -145,8 +151,7 @@ link_tasks() ->
         {to, str(<<"Task id of the target, may be in another project">>)},
         {type, enum([<<"replaces">>, <<"depends_on">>],
                     <<"replaces: `from` supersedes `to`; `to` is auto-CANCELLED if still NEW / IN_PROGRESS. "
-                      "depends_on: `from` cannot start until `to` is DONE or VERIFIED (it shows as blocked).">>)},
-        {actor, str(<<"Override the session identity for this call (normally omit)">>)}
+                      "depends_on: `from` cannot start until `to` is DONE or VERIFIED (it shows as blocked).">>)}
     ]))#{required => [<<"from">>, <<"to">>, <<"type">>]},
     beamai_mcp_types:make_tool(
         <<"link_tasks">>,

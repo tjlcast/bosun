@@ -99,6 +99,7 @@ principal_has_scope(Scope, #{scopes := Scopes}) when is_list(Scopes) ->
     lists:member(<<"*">>, Scopes) orelse lists:member(Scope, Scopes).
 
 %% 已绑定 API key 的会话不能再用 actor / author 冒名；系统作用域保留脚本兼容。
+%% 工具 schema 里不再声明这两个参数（Agent 走 /mcp 总带 key，传了必被拒）；客户端照传仍在这里给出明确错误。
 actor_override(Name, Args, undefined) ->
     _ = Name,
     _ = Args,
@@ -188,10 +189,13 @@ server_info() ->
     #{<<"name">> => <<"bosun">>, <<"version">> => Vsn}.
 
 %% @doc 直接塞给 beamai_mcp_cowboy_handler 的初始状态。
+%% beamai_mcp 2.2.0 起缺省走 2026-07-28 modern 协议（无 initialize、无会话）；
+%% Bosun 的身份（identify / whoami）、key 吊销检查都挂在 mcp-session-id 会话上，
+%% 所以显式选 legacy（2025-11-25 及更早，initialize + 会话）。
 -spec cowboy_config() -> map().
 cowboy_config() ->
     #{tools => tools(), resources => resources(), prompts => prompts(),
-      server_info => server_info()}.
+      server_info => server_info(), protocol_mode => legacy}.
 
 %%====================================================================
 %% 结果翻译
@@ -277,7 +281,7 @@ error_to_text(epic_children_incomplete) ->
 error_to_text(Other) ->
     iolist_to_binary(io_lib:format("~p", [Other])).
 
-%% @doc 操作者：工具参数 `actor' / `author' > 会话身份（identify）> 自动名。
+%% @doc 操作者：工具参数 `actor' / `author'（只有系统作用域可用，schema 不声明）> 会话身份（identify）> 自动名。
 -spec actor(map()) -> binary().
 actor(Args) ->
     case bosun_util:get_bin(<<"actor">>, Args, bosun_util:get_bin(<<"author">>, Args, <<>>)) of

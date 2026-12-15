@@ -3,6 +3,8 @@
 %%%
 %%% - replaces：建链时 B 若在 NEW / IN_PROGRESS 自动置 CANCELLED（历史备注 replaced by A）
 %%% - depends_on：B 不在 DONE / VERIFIED 时 A 视为 blocked，A 不能从 NEW 开始；不能成环
+%%% - 依赖跟随替代者：B 已 CANCELLED 且被 C replaces 时，A 改看 C（可传递、防环），见 resolve/1。
+%%%   不改写已有链，历史照旧；所有「是否 blocked」都经 blockers/1 → resolve/1 这一处
 %%% - 链可删（不是审计记录）；同一 {From, To, Type} 只一条
 %%%-------------------------------------------------------------------
 -module(bosun_link).
@@ -10,7 +12,7 @@
 -include("bosun.hrl").
 
 -export([add/4, remove/3, of_task/1, blockers/1, blocked/1, parse_type/1, type_to_binary/1]).
--export([links_json/1, all/0, write_in_tx/1]).
+-export([links_json/1, all/0, write_in_tx/1, resolve/1]).
 
 -type link_type() :: replaces | depends_on.
 -export_type([link_type/0]).
@@ -88,19 +90,49 @@ remove(From0, To0, Type0) ->
 of_task(TaskId) ->
     mnesia:dirty_index_read(link, TaskId, #link.from) ++ mnesia:dirty_index_read(link, TaskId, #link.to).
 
-%% @doc 未满足的依赖：本任务 depends_on 的、还没 DONE / VERIFIED 的任务 id。
+%% @doc 未满足的依赖：本任务 depends_on 的任务（被替代的换成替代者，见 resolve/1）里
+%% 还没 DONE / VERIFIED 的那些 id（实际要等的任务，去重排序）。
+%% blocked 字段、开始迁移的检查、BQL `blocked'、统计 / 看板「需要关注」都走这里。
 -spec blockers(binary()) -> [binary()].
 blockers(TaskId) ->
-    [L#link.to || #link{type = depends_on} = L <- mnesia:dirty_index_read(link, TaskId, #link.from),
-                  not satisfied(L#link.to)].
+    lists:usort(lists:append([unmet(TaskId, L#link.to)
+                              || #link{type = depends_on} = L <- mnesia:dirty_index_read(link, TaskId, #link.from)])).
 
 -spec blocked(binary()) -> boolean().
 blocked(TaskId) -> blockers(TaskId) =/= [].
 
+%% @doc 依赖跟随替代者：一条依赖（指向 Dep）实际要等的任务 id 列表。
+%% Dep 是 CANCELLED 且有任务 `replaces' 它 → 换成那些替代者，再对每个替代者同样解析（可传递）；
+%% 其余情况（未撤销、手动撤销且没人替代、对端不存在）就是 [Dep] 本身。
+%% 防环：一条解析路径上走过的不再走；替代者全都走过了就停在当前节点（它是 CANCELLED，仍算未满足）。
+%% 只读不写：已有的链与历史保持原样。
+-spec resolve(binary()) -> [binary()].
+resolve(Dep) -> lists:usort(resolve(Dep, #{})).
+
+resolve(Id, Seen) ->
+    case mnesia:dirty_read(task, Id) of
+        [#task{status = cancelled}] ->
+            case [R || R <- replacers(Id), not maps:is_key(R, Seen), R =/= Id] of
+                [] -> [Id];
+                Rs -> lists:append([resolve(R, Seen#{Id => true}) || R <- Rs])
+            end;
+        _ -> [Id]
+    end.
+
+%% 谁 replaces 了 Id（入链的 from）
+replacers(Id) ->
+    [L#link.from || #link{type = replaces} = L <- mnesia:dirty_index_read(link, Id, #link.to)].
+
+%% TaskId 依赖 Dep 时还要等的任务。解析到 TaskId 自己（它替代了自己的依赖）算已满足。
+unmet(TaskId, Dep) ->
+    [E || E <- resolve(Dep), E =/= TaskId, not satisfied(E)].
+
 %% @doc 详情用：[#{type, direction, task, title, status, kind}]，出链在前。
+%% 依赖出链另带 `blocking'（这条依赖是否还挡着本任务，服务端按 resolve/1 算）与
+%% `replaced_by'（对端已被替代时，实际要等的任务 id 列表；没替代为 []），前端不必自己推。
 -spec links_json(binary()) -> [map()].
 links_json(TaskId) ->
-    Out = [entry(L, out, L#link.to) || L <- mnesia:dirty_index_read(link, TaskId, #link.from)],
+    Out = [dep_info(TaskId, L, entry(L, out, L#link.to)) || L <- mnesia:dirty_index_read(link, TaskId, #link.from)],
     In = [entry(L, in, L#link.from) || L <- mnesia:dirty_index_read(link, TaskId, #link.to)],
     Key = fun(E) -> {case maps:get(<<"direction">>, E) of <<"out">> -> 0; _ -> 1 end,
                      maps:get(<<"type">>, E), maps:get(<<"task">>, E)} end,
@@ -126,6 +158,12 @@ entry(#link{type = Type, actor = Actor, created_at = At}, Dir, Other) ->
         [] ->
             Base#{<<"title">> => undefined, <<"status">> => undefined, <<"kind">> => undefined}
     end.
+
+dep_info(TaskId, #link{type = depends_on, to = Dep}, E) ->
+    Effective = resolve(Dep),
+    E#{<<"blocking">> => unmet(TaskId, Dep) =/= [],
+       <<"replaced_by">> => case Effective of [Dep] -> []; _ -> Effective end};
+dep_info(_, _, E) -> E.
 
 satisfied(TaskId) ->
     case mnesia:dirty_read(task, TaskId) of

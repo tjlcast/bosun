@@ -1,6 +1,6 @@
 # 14 · Milestone（发布范围）
 
-状态：已审定（2026-11-25）；M1～M4 全部实现（未提交）
+状态：已审定（2026-11-25）；M1～M4 随 0.1.4 发布，D8「发布 = 验收」随 0.1.5 发布
 
 ## 1. 目标与决定
 
@@ -86,7 +86,7 @@ planning ──activate──▶ active ──release──▶ released
 
 ### 4.1 领域（`bosun_milestone`）
 
-`create(Key, #{name, description, start_date, target_date, actor})`、`update(Id, Map)`、`delete(Id)`、`list(Key)`、`get(Id)`、`activate/1`、`pause/1`、`reopen/1`、`release(Id, #{carry_over => backlog | MilestoneId, actor})`、`active(Key) -> {ok, Id} | none`。
+`create(Key, #{name, description, start_date, target_date, actor})`、`update(Id, Map)`、`delete(Id)`、`list(Key)`、`get(Id)`、`activate/2`、`pause/2`、`reopen/2`（第二个参数是 `#{actor}`）、`release(Id, #{notes, actor})`（D8 之后不再有 `carry_over`）、`active(Key) -> {ok, Id} | none`、`assign(Key, Ids, Milestone, Actor[, Comment])`（批量归属）。
 任务侧：`bosun_task:create/update` 接受 `milestone`（`""` = 移出）；`bosun_task:list/2` 增加 `milestone` 过滤（id、`backlog` = 未排期、`active` = 当前进行中）。
 
 ### 4.2 REST
@@ -115,11 +115,11 @@ planning ──activate──▶ active ──release──▶ released
 4. 写 `released_at`、`status = released`，`summary` 快照：
    `#{released_by, counts => #{delivered, verified_on_release, rejected, cancelled}, delivered => [Id], verified_on_release => [Id], epics => [Id], notes => Markdown | null}`
    ——发布后任务还会被移动 / 打回，快照保证历史上的「这次发了什么」不变。提交后重建被验收任务的索引（索引带状态）。
-4. `notes`（可选）：前端按 Epic 分组生成的发布说明草稿，用户改完一起提交，存进 summary（不覆盖 description）。
+5. `notes`（可选）：前端按 Epic 分组生成的发布说明草稿，用户改完一起提交，存进 summary（不覆盖 description）。
 
 ### 4.4 MCP
 
-- 新工具：`list_milestones(project_key, include_released?)` `get_milestone(milestone_id)`（read，详情带 changes）；`assign_milestone(project_key, task_ids, milestone, comment?)`（write）；`create_milestone` `update_milestone` `transition_milestone(milestone_id, action = activate | pause | reopen | release, carry_over?, notes?)`（manage）。发布并进 `transition_milestone`，与 `transition_task` 同一个思路。
+- 新工具：`list_milestones(project_key, include_released?)` `get_milestone(milestone_id)`（read，详情带 changes）；`assign_milestone(project_key, task_ids, milestone, comment?)`（write）；`create_milestone` `update_milestone` `transition_milestone(milestone_id, action = activate | pause | reopen | release, notes?)`（manage；D8 之后去掉了 `carry_over`）。发布并进 `transition_milestone`，与 `transition_task` 同一个思路。
 - `list_tasks` 加 `milestone`（id、`active`、`backlog`）；`create_task` / `update_task` 加 `milestone`（write，同任务协作）。
 - 资源 `bosun://projects` 每个项目带当前 milestone（id、名称、完成率）；`bosun://bql` 补 `milestone` 字段说明；`bosun://workflow` 补「按 milestone 领活」一节；`work_on_task` 提示改为「优先领取当前 milestone 里的任务」。
 - 错误文本面向 Agent：例如加入已发布 milestone 时提示「0.1.3 已发布，可加入进行中的 0.1.4 或留在待规划」。
@@ -199,6 +199,6 @@ planning ──activate──▶ active ──release──▶ released
 ## 8. 不做（本期）
 
 - 同项目多个进行中 milestone、跨项目 milestone（D1 / D2）。
-- 精确燃尽（按 `milestone_log` 回放范围变化）；容量 / 工时估算、故事点。
+- 容量 / 工时估算、故事点。（原稿这里还有「精确燃尽」，M3 已按 `milestone_log` 回放实现，见 §5。）
 - 发布与 git tag / 版本号联动、自动生成 CHANGELOG 文件。
 - milestone 级权限（谁能发布）——沿用项目操作权限。

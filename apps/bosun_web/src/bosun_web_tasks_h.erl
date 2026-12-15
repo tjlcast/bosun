@@ -44,7 +44,9 @@ handle(transition, <<"POST">>, Req) ->
         Opts = (bosun_web_auth:actor_fields(Req1))#{
                  comment => maps:get(<<"comment">>, Body, undefined),
                  commits => maps:get(<<"commits">>, Body, []),
-                 tests => maps:get(<<"tests">>, Body, undefined)},
+                 tests => maps:get(<<"tests">>, Body, undefined),
+                 %% 可选 {content, kind}：与迁移同一事务写入，迁移失败不落库
+                 feedback => maps:get(<<"feedback">>, Body, undefined)},
         reply_result(200, bosun_task_status:transition(Id, maps:get(<<"to">>, Body, <<>>), Opts), Req1)
     end);
 handle(transition, _, Req) ->

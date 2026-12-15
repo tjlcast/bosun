@@ -4,7 +4,7 @@
 #
 # 安装：
 #   pw useradd bosun -d /var/db/bosun -s /usr/sbin/nologin -c "Bosun"
-#   mkdir -p /usr/local/bosun /var/db/bosun && tar xzf bosun-0.1.0.tar.gz -C /usr/local/bosun
+#   mkdir -p /usr/local/bosun /var/db/bosun && tar xzf bosun-<vsn>.tar.gz -C /usr/local/bosun
 #   chown -R bosun:bosun /usr/local/bosun /var/db/bosun
 #   install -m 555 deploy/freebsd/bosun /usr/local/etc/rc.d/bosun
 #   sysrc bosun_enable=YES            # 其余变量按需 sysrc bosun_http_port=5000 ...

@@ -2,7 +2,7 @@
 # 构建并启动：scripts/docker-up.sh（镜像名 bosun:<rebar.config 里的版本>）
 
 # ---------- 前端（产物落到 /build/apps/bosun_web/priv/static） ----------
-FROM node:24-trixie-slim AS web
+FROM node:26-trixie-slim AS web
 RUN npm install -g pnpm@10
 WORKDIR /build/web
 COPY web/package.json web/pnpm-lock.yaml ./

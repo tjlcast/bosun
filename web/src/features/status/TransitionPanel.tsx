@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useSnackbar } from '@/components/notify';
 import { transitionTask } from '@/api/tasks';
-import { addFeedback } from '@/api/feedback';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -19,8 +18,9 @@ interface Props {
 }
 
 // 打回 / 拒绝 / 重新打开 / 重新提交 / 撤销 / 恢复：Feedback 模式的右侧面板。
-// 原因先存成一条 review feedback（撤销 / 恢复是 comment：不是评审，只是不需要了），
-// 再做状态迁移，历史备注缺省引用该 feedback 的 ID。
+// 原因作为一条 review feedback（撤销 / 恢复是 comment：不是评审，只是不需要了）随迁移**一次提交**：
+// 后端在同一事务里写反馈和迁移，迁移失败（被阻塞、状态已被别人改了…）反馈也不落库，重试不会多出重复反馈。
+// 历史备注留空时后端缺省引用该 feedback 的 ID。
 const TransitionPanel = ({ task, to, onClose, onChanged }: Props) => {
   const [review, setReview] = useState('');
   const [comment, setComment] = useState('');
@@ -35,8 +35,10 @@ const TransitionPanel = ({ task, to, onClose, onChanged }: Props) => {
     if (!review.trim()) { enqueueSnackbar('请说明原因', { variant: 'warning' }); return; }
     setBusy(true);
     try {
-      const fb = await addFeedback(task.id, { content: review, kind: cancel ? 'comment' : 'review' });
-      const t = await transitionTask(task.id, to, { comment: comment.trim() || `see ${fb.id}` });
+      const t = await transitionTask(task.id, to, {
+        comment: comment.trim() || undefined,
+        feedback: { content: review, kind: cancel ? 'comment' : 'review' },
+      });
       enqueueSnackbar(`${task.id} → ${STATUS_LABEL[to]}`, { variant: 'success' });
       onChanged?.(t);
       onClose();

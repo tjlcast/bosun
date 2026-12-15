@@ -19,7 +19,7 @@ identify() ->
     ]))#{required => [<<"name">>]},
     beamai_mcp_types:make_tool(
         <<"identify">>,
-        <<"Call once at the start of a session to tell Bosun who you are. Every later write (create_task, transition_task, add_feedback, ...) is recorded under this name unless you pass actor/author explicitly. Without identify you get an auto-generated name like agent-1a2b3c.">>,
+        <<"Call once at the start of a session to tell Bosun who you are. Every later write (create_task, transition_task, add_feedback, ...) is recorded under this name (there is no per-call override). Without identify you get an auto-generated name like agent-1a2b3c.">>,
         Schema,
         fun(Args) ->
             case bosun_identity:identify(Args) of

@@ -26,7 +26,7 @@ op     := = | != | ~ | !~ | > | >= | < | <=
 | `epic`（`parent`） | = != IN IS EMPTY | 所属 Epic 的 id |
 | `blocked` | = != | true / false：有未完成的依赖 |
 | `depends_on` `blocks` `replaces` `replaced_by` | = != IN IS EMPTY | 关联对端 id（见 12） |
-| `title` | = != ~ | 子串 |
+| `title` | = != ~ !~ | `=` 比整个标题，`~` 子串（都不分大小写） |
 | `description` | ~ IS EMPTY | |
 | `text` | ~ !~ | BM25（标题 / 正文 / 标签 / 反馈） |
 | `feedback` | ~ !~ IS EMPTY | BM25 只搜反馈 |

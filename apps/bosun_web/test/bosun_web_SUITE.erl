@@ -363,6 +363,25 @@ auth_flow(Config) ->
     {404, _} = req(delete, Config, "/api/v1/keys/" ++ binary_to_list(Kid)),   %% 别人的 key 撤不了
     {204, _} = req(delete, Bob1, "/api/v1/keys/" ++ binary_to_list(Kid)),
     {401, _} = req(get, NewBearer, "/api/v1/auth/me"),
+    %% 读接口也按 scope（0.1.6，与 MCP 一致）：只有 write 的 key 读 → 403，whoami 仍可用；
+    %% 带 read 的 → 200；Cookie 会话不受影响
+    {201, #{<<"key">> := WKey}} = req(post, Bob1, "/api/v1/keys", #{<<"name">> => <<"write-only">>, <<"scopes">> => [<<"write">>]}),
+    WOnly = [{base, Base}, {auth, {"authorization", "Bearer " ++ binary_to_list(WKey)}}],
+    {200, #{<<"via">> := <<"api_key">>}} = req(get, WOnly, "/api/v1/auth/me"),
+    {403, #{<<"error">> := <<"forbidden_scope">>, <<"message">> := <<"missing required scope: read">>}} =
+        req(get, WOnly, "/api/v1/projects"),
+    {403, #{<<"error">> := <<"forbidden_scope">>}} = req(get, WOnly, "/api/v1/projects/KEYS/tasks"),
+    {403, #{<<"error">> := <<"forbidden_scope">>}} = req(get, WOnly, "/api/v1/query?q=project%3DKEYS"),
+    {403, #{<<"error">> := <<"forbidden_scope">>}} = req(get, WOnly, "/api/v1/stats"),
+    {201, _} = req(post, WOnly, "/api/v1/projects/KEYS/tasks", #{<<"title">> => <<"write-only ok">>}),
+    {201, #{<<"key">> := RWKey}} = req(post, Bob1, "/api/v1/keys", #{<<"name">> => <<"rw">>, <<"scopes">> => [<<"read">>, <<"write">>]}),
+    RW = [{base, Base}, {auth, {"authorization", "Bearer " ++ binary_to_list(RWKey)}}],
+    {200, #{<<"tasks">> := [_], <<"total">> := 1}} = req(get, RW, "/api/v1/projects/KEYS/tasks"),
+    {200, #{<<"total">> := 1}} = req(get, RW, "/api/v1/query?q=project%3DKEYS"),
+    {201, #{<<"key">> := StarKey}} = req(post, Bob1, "/api/v1/keys", #{<<"name">> => <<"star">>, <<"scopes">> => [<<"*">>]}),
+    Star = [{base, Base}, {auth, {"authorization", "Bearer " ++ binary_to_list(StarKey)}}],
+    {200, #{<<"projects">> := [_]}} = req(get, Star, "/api/v1/projects"),
+    {200, #{<<"tasks">> := [_]}} = req(get, Bob1, "/api/v1/projects/KEYS/tasks"),
     %% 登出：cookie 失效
     {204, _} = req(post, Bob1, "/api/v1/auth/logout"),
     {401, _} = req(get, Bob1, "/api/v1/auth/me"),

@@ -30,7 +30,7 @@ identify(name="keel/feature-search", kind="agent", project="KEEL", worktree="/ho
 - `name` convention: `<project key>/<worktree or purpose>`. Different worktrees of the same project must use different names.
 - Every later write (create, transition, feedback) is recorded under that name. Without `identify` you get an auto name like `agent-1a2b3c`, which nobody can read.
 - A human's signature in the web UI is the account's display name (assigned by the org admin). `list_actors` / `GET /api/v1/actors` lists every identity seen in your organization, its kind and owning user; `whoami` returns `user`, the owner of this key.
-- `actor` / `author` on a single call overrides the session identity; normally unnecessary.
+- The signature comes from `identify` only: a session connected with an API key cannot pass `actor` / `author` (rejected with `forbidden_actor_override`), and `identify` cannot take the display name of another user in your organization.
 
 ## 3. Statuses and transitions
 
@@ -48,9 +48,9 @@ NEW ──→ IN_PROGRESS ──→ DONE ──→ VERIFIED
 | NEW | IN_PROGRESS | assignee | claim; `assignee` is set to the current actor (send-back / reopen keep it) |
 | IN_PROGRESS | DONE | assignee | finished, waiting for verification; attach `commits` and `tests` |
 | DONE | VERIFIED | verifier | accepted; terminal |
-| DONE | IN_PROGRESS | verifier | sent back; add a `review` feedback first |
+| DONE | IN_PROGRESS | verifier | sent back; pass the reason as `feedback={content, kind:"review"}` on the transition |
 | VERIFIED | IN_PROGRESS | anyone | reopen |
-| NEW / IN_PROGRESS | REJECTED | assignee | requirement is wrong or impossible; add a `review` feedback first |
+| NEW / IN_PROGRESS | REJECTED | assignee | requirement is wrong or impossible; pass the reason as a `review` `feedback` on the transition |
 | REJECTED | NEW | requester | requirement revised, resubmitted |
 | NEW / IN_PROGRESS | CANCELLED | requester (or anyone) | not going to be done: obsolete or no longer needed - **not** a rejection; add a `comment` feedback saying why |
 | CANCELLED | NEW | anyone | restore: needed again |
@@ -60,7 +60,7 @@ Closed states: VERIFIED, REJECTED, CANCELLED. DONE / VERIFIED cannot be cancelle
 ## 4. What to do at each step
 
 1. **Read** `get_task(id)`: title, body, history and feedback. If there is an unanswered `question`, do not start.
-2. **Claim** `transition_task(id, "IN_PROGRESS")`. If the requirement is wrong or impossible: `add_feedback(kind="review")` explaining why, then `transition_task(id, "REJECTED")`.
+2. **Claim** `transition_task(id, "IN_PROGRESS")`. If the requirement is wrong or impossible: `transition_task(id, "REJECTED", feedback={content: why, kind: "review"})` - the feedback is written in the same transaction, so a refused transition leaves no feedback and retrying never duplicates it.
 3. **Blocked** on a decision from the requester: `add_feedback(kind="question")` and **stop**; do not mark DONE. The requester replies with `kind="answer"`.
 4. **Finish**
    1. Run the tests.
@@ -72,7 +72,7 @@ Closed states: VERIFIED, REJECTED, CANCELLED. DONE / VERIFIED cannot be cancelle
 5. **Verify** `transition_task(id, "VERIFIED")`, or add a `review` feedback and send it back to IN_PROGRESS.
    - The requester or a downstream agent may verify without test evidence (they checked it themselves).
    - **The assignee may verify its own task only with passing tests**: `tests.passed=true` on this call, or on the most recent `-> DONE` entry. Otherwise the backend rejects it with `self_verify_requires_tests`.
-6. **Not doing it** because the requirement is obsolete or superseded by another task: `add_feedback(kind="comment")` with one line on why, then `transition_task(id, "CANCELLED")`. This differs from REJECTED - REJECTED is the assignee saying the requirement is wrong; CANCELLED is anyone saying it is no longer needed. Cancelling mid-work keeps `assignee`. If it is needed again, `transition_task(id, "NEW")` restores it.
+6. **Not doing it** because the requirement is obsolete or superseded by another task: `transition_task(id, "CANCELLED", feedback={content: one line on why, kind: "comment"})`. This differs from REJECTED - REJECTED is the assignee saying the requirement is wrong; CANCELLED is anyone saying it is no longer needed. Cancelling mid-work keeps `assignee`. If it is needed again, `transition_task(id, "NEW")` restores it.
 
 ## 4b. Epics
 
@@ -80,7 +80,7 @@ When a goal splits into several steps, create an epic first (`create_task(kind="
 
 ## 4c. Links: dependencies and replacements
 
-- **Dependency** `link_tasks(from=A, to=B, type="depends_on")`: A cannot start until B is DONE or VERIFIED (`transition_task(A, "IN_PROGRESS")` is rejected and the error lists the blockers). When `get_task` shows `blocked: true`, read `links` first. Cycles are rejected.
+- **Dependency** `link_tasks(from=A, to=B, type="depends_on")`: A cannot start until B is DONE or VERIFIED (`transition_task(A, "IN_PROGRESS")` is rejected and the error lists the blockers). When `get_task` shows `blocked: true`, read `links` first. Cycles are rejected. If B is superseded (`replaces`, auto-cancelled), A waits for the replacement instead and that dependency in `links` carries `replaced_by`; if B was cancelled by hand, it still blocks - remove the dependency or point it at another task.
 - **Replacement** `link_tasks(from=A, to=B, type="replaces")`: A takes over B. If B is still NEW / IN_PROGRESS it is cancelled automatically with `replaced by A` in its history - so "same need, different approach" is a new task plus a replaces link, not a manual cancel.
 - Links can be removed (`unlink_tasks`); removing never changes a status. BQL: `blocked = true`, `depends_on = KEY-N`, `blocks = KEY-N`, `replaces = KEY-N`, `replaced_by = KEY-N`.
 
@@ -112,7 +112,7 @@ Feedback is **immutable and never deleted**. To correct your own entry use `upda
 
 ```
 coxswain/main   identify("coxswain/main", kind="agent", project="COX")
-coxswain/main   create_task(project="KEEL", title="Prefix matching in search API", description="...")   -> KEEL-7
+coxswain/main   create_task(project_key="KEEL", title="Prefix matching in search API", description="...")   -> KEEL-7
 keel/search     identify("keel/search", kind="agent", project="KEEL", worktree="feature/search")
 keel/search     get_task("KEEL-7")
 keel/search     transition_task("KEEL-7", "IN_PROGRESS")                                  assignee = keel/search

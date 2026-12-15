@@ -3,6 +3,40 @@
 本文件记录 Bosun 各版本的变化，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 每一版的细节见 [`TASK.md`](TASK.md) 与 [`tasks/`](tasks/) 下的任务记录；设计见 [`designs/`](designs/)。
 
+## [0.1.6] — 2026-12-14
+
+依赖升级到最新版并完成适配，Node 升到 26；另去掉 MCP 工具 schema 里必被拒的 actor / author 参数；修掉文档核对时发现的 4 个代码问题（REST 读权限、迁移与反馈不在一个事务、被替代的依赖永远阻塞、BQL 说明漏字段）。
+
+### 行为变更
+
+- **Bearer key 读 REST 也要 `read`**（[设计 13](designs/13-org-auth.md) §4.1）：以前 REST 只有写接口按 key 的 scope 拦，一个只有 `write` 的 key 也能读全部数据；现在 GET / HEAD 要求 `read`，与 MCP 读工具同一语义（`*` 或没设 scopes 的旧 key 视为全部，`write` / `manage` 不隐含 `read`），不足回 403 `forbidden_scope`（`missing required scope: read`）。`GET /api/v1/auth/me` 仍不要求 scope（相当于 `whoami`）。Web 登录会话不受影响。**只勾了 `write` 的脚本 key 需要补上 `read`**（新建 key 缺省就是 `read`）。
+- **依赖跟随替代者**（[设计 12](designs/12-link.md)）：A 依赖 B、B 被 C `replaces`（自动撤销）后，判断 A 是否被阻塞改看 C（C 又被 D 替代就看 D，可传递、防环）；以前 A 永远被阻塞。不改写已有关联与历史，删掉替代链即恢复看 B；B 被手动撤销（没人替代）时仍阻塞。任务 JSON 的 `blocked`、开始迁移的检查（`blocked` 错误改为列出实际要等的替代者）、BQL `blocked`、统计 / 看板「需要关注」同一口径（`bosun_link:resolve/1`）。依赖出链新增 `blocking`、`replaced_by` 字段，前端关联卡片与「被依赖挡住」提示条显示「已由 X 替代」。
+
+### 新增
+
+- **状态迁移可附带反馈**（[设计 03](designs/03-task-status.md) §4）：REST `POST /api/v1/tasks/:id/transition` 与 MCP `transition_task` 收可选 `feedback {content, kind}`，和迁移写在同一个 Mnesia 事务里——迁移被拒（非法迁移、被阻塞、自验收缺测试…）时反馈也不落库；`comment` 留空时历史备注为 `see <feedback id>`。前端打回 / 拒绝 / 撤销 / 恢复面板（`TransitionPanel`）改为一次调用：以前先 `POST /feedback` 再迁移，迁移失败重试会多出一条相同的反馈。
+
+### 修复
+
+- **`bosun://bql` 资源（英文 BQL 说明）漏字段**：`~` 子串匹配的字段列表漏了 `assignee`，现在与 `bosun_bql` 实际支持的一致（全文：`text` `feedback`；子串：`title` `description` `id` `labels` `created_by` `assignee`，不分大小写），并加了测试钉住。
+
+### 变更
+
+- **MCP 工具 schema 去掉 `actor` / `author`**（`create_task`、`transition_task`、`link_tasks`、`add_feedback`、`update_feedback`）：`/mcp` 的会话都绑定 API key，传这两个参数必被拒（`forbidden_actor_override`），留在 schema 里只会诱导 Agent 犯错；`identify` 的说明同步改掉「可显式传 actor/author」。客户端照传仍得到同样的明确错误，系统作用域（shell / 纯领域测试）行为不变。
+- **Erlang 依赖**
+  - bitcask `13.2.0` → `16.1.0`（仍按 `git_subdir` 取 `apps/bitcask`）：中间 14.0.0 / 15.0.0 / 16.0.0 的破坏性变化（libbitcask 15 的 C++ ABI、向量生成拆到 `bitcask_vector`、embedder 契约）都不涉及 Bosun 只用的 KV 与全文检索（`search_fields`、`search_wildcard`、`merge`、`status`、jieba 分析器），代码不用改；盘上格式不变，已有索引直接打开。顺带获得 libbitcask 15.1.0 的写 / merge 锁并发竞态修复。
+  - beamai_core 跟到 beamai `v3.2.1`（`ef6b12f`），beamai_mcp 跟到 beamai_extra `v3.0.0`（`831d6bf`）；依赖写法仍是 `{branch, "main"}`，`rebar.lock` 记下这两个提交。
+  - cowboy `2.12.0` → `2.22.0`（随之 cowlib `2.13.0` → `2.23.0`、ranch `1.8.0` → `2.5.0`）；Bosun 只用 `cowboy:start_clear/3` 的列表式监听参数与 `ranch:get_port/1`，ranch 2 照常接受，不用改。
+  - gun `2.1.0` → `2.9.0`；uuid（`uuid_erl`）`2.0.6` → `2.0.7`；gen_smtp `1.3.0` 已是最新。
+- **MCP 端点显式走 legacy 协议**：beamai_mcp 2.2.0 起缺省改为 2026-07-28 modern 协议（无 initialize、无会话，每个请求都要带 `MCP-Protocol-Version` 等头），而 Bosun 的 `identify` / `whoami` 身份与 key 吊销检查都挂在 `mcp-session-id` 会话上。`bosun_mcp:cowboy_config/0` 加 `protocol_mode => legacy`，客户端看到的行为与 0.1.5 相同（initialize + 会话）。
+- **前端依赖**（`web/`）全部升到最新：vite 7 → 8、vitest 3 → 5、@vitejs/plugin-react 5 → 6、react-router 7 → 8、mermaid 11 → 12、jsdom 26 → 31、@testing-library/jest-dom 6 → 8、@types/node 24 → 26，以及 react / react-dom 19.3.1、radix、codemirror、milkdown、tailwindcss、lucide-react、axios、eslint、typescript-eslint 等小版本。
+  - TypeScript 5.9 → 7.0：`tsc -b`（typecheck / build）用 TS 7（`@typescript/native` 别名到 `typescript@7`）；typescript-eslint 还不支持 TS 7，按 TS 7 发布说明的并存写法把 `typescript` 别名到 `@typescript/typescript6`（6.0）给 ESLint 用。
+  - TS 7 删掉了 `baseUrl`：`tsconfig.app.json` 去掉 `baseUrl`，`paths` 改为相对写法 `./src/*`。
+  - `vite.config.ts` 的 `__dirname` 改为 `import.meta.dirname`（Vite 8 原生配置加载器不支持 `__dirname`）。
+- **页面按路由懒加载**（`web/src/routes/router.tsx`，react-router 的 `lazy`）：首屏入口块从约 1.74 MB 降到约 631 kB，各页面（查询页的 CodeMirror、看板等）进入时再下载。mermaid 自带的 elk 布局块（约 1.5 MB，elkjs 单个编译产物）无法再拆，仍只在画 elk 布局的图时懒加载；改走 Web Worker 试过不可行（mermaid 交给 elk 的图对象含函数，`postMessage` 无法克隆），构建的块大小警告上限因此从 1500 kB 调到 1600 kB。
+- **Node 升到 26（当前 LTS，26.15.0）**：Docker 前端构建阶段 `node:24-trixie-slim` → `node:26-trixie-slim`；`web/package.json` 的 `engines.node` 改为 `>=26`（`@types/node` 已是 26.x）；README 的依赖说明与 FreeBSD 构建包（`node26` / `npm-node26`）同步。Node 25 起不再自带 corepack，pnpm 要另装（Dockerfile 本来就是 `npm install -g pnpm@10`）。node 26 下 `pnpm install --frozen-lockfile`、typecheck、lint、test（72 例）、build 全过，Docker 前端阶段也单独构建验过。
+- **文档全量核对**：README、CLAUDE.md、docs/（FEATURES、BQL、AGENT-WORKFLOW 中 / 英）、designs/00～14、TASK.md、tasks/、deploy/ 的说明逐项对照代码改正，主要是：MCP 示例端口 4000 → 5000 并带 Bearer 头；用 API key 连接的会话不能再传 `actor` / `author`（工作流文档、README、设计 03 / 04 / 05 / 11 / 12 原来还写着可以临时覆盖）；工作流示例 `create_task` 的参数名改为 `project_key`；BQL 的 `title =` 是整串比较、`question` / 相对日期的写法、结果里的 `facets`；设计 14 去掉已删的 `carry_over`；设计 06 的编辑器已不防抖；release 包名与部署注释里的 `bosun-0.1.0.tar.gz` 改为 `bosun-<vsn>.tar.gz`；README 补上只能在 sys.config 里改的 `rate_limits` 与检索 merge 参数。
+
 ## [0.1.5] — 2026-11-25
 
 ### 变更

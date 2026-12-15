@@ -24,9 +24,9 @@
 | DONE | VERIFIED | 验收通过 |
 | DONE | IN_PROGRESS | 打回（建议附 comment） |
 | VERIFIED | IN_PROGRESS | 重新打开 |
-| NEW / IN_PROGRESS | REJECTED | 执行方拒绝需求（先写一条 `review` feedback） |
+| NEW / IN_PROGRESS | REJECTED | 执行方拒绝需求（随迁移附带一条 `review` feedback，见 §4） |
 | REJECTED | NEW | 提出方修改需求后重新提交 |
-| NEW / IN_PROGRESS | CANCELLED | 撤销：不需要了（建议写一条 `comment` feedback；进行中撤销 `assignee` 保留） |
+| NEW / IN_PROGRESS | CANCELLED | 撤销：不需要了（建议随迁移附带一条 `comment` feedback；进行中撤销 `assignee` 保留） |
 | CANCELLED | NEW | 恢复：又需要了 |
 
 其余一律 `{invalid_transition, From, To}`，错误文本带上可用的目标状态。NEW → IN_PROGRESS 还要求没有未满足的依赖（见 12）：否则 `{blocked, [Ids]}`。DONE / VERIFIED 不能撤销（做完的只能重开）。REJECTED 与 CANCELLED 的区别：前者是执行方说「需求不对」，要提出方改；后者是谁都可以说「不需要了」。
@@ -59,9 +59,11 @@ CANCELLED / REJECTED 的 Epic 不参与自动流转（保持人工控制）。�
 
 ## 4. 接口
 
-- `bosun_task_status:transition(TaskId, To, #{actor, actor_kind, comment, commits, tests})`
-- REST `POST /api/v1/tasks/:id/transition {"to","comment","actor","commits":[...],"tests":{...}}` → 200 task / 409 invalid_transition（`detail.allowed`）/ 409 self_verify_requires_tests（`detail.assignee`）
-- MCP `transition_task(task_id, to, comment?, actor?, commits?, tests?)`
+- `bosun_task_status:transition(TaskId, To, #{actor, actor_kind, comment, commits, tests, feedback})`
+- REST `POST /api/v1/tasks/:id/transition {"to","comment","commits":[...],"tests":{...},"feedback":{"content","kind"}}`（署名 = 登录用户，body 里的 `actor` 不采信，见 13 §3.1） → 200 task / 409 invalid_transition（`detail.allowed`）/ 409 self_verify_requires_tests（`detail.assignee`）/ 409 blocked / 400 `invalid feedback`
+- MCP `transition_task(task_id, to, comment?, commits?, tests?, feedback?)`（署名 = 会话 `identify` 的名字；schema 里没有 `actor`，客户端照传在绑定 API key 的会话里会被拒，见 13 §4.3）
+
+**附带反馈（0.1.6）**：`feedback = {content, kind?}`（kind 缺省 `comment`，取值同 04）可选。给了就和状态迁移在**同一个 Mnesia 事务**里写：先做全部迁移检查（迁移表、Epic 完成、自验收、blocked），再追加 feedback（作者 = 本次迁移的 actor，`bosun_feedback:append_in_tx/4`），最后写任务；任一步失败整体回滚，迁移被拒时反馈不落库，重试不会多出重复反馈。`comment` 留空时历史备注缺省为 `see <feedback id>`。反馈内容不合法（空、kind 不认识、不是对象）在事务前拒绝：`{invalid, feedback, <<"feedback.content must not be empty">>}` 之类，任务不动。提交后反馈进检索索引。以前前端是先 `POST /feedback` 再 `POST /transition` 两次请求，迁移失败重试会多出一条相同的反馈。
 
 ## 6. 角色：提出方 / 执行方 / 验收方
 
@@ -75,4 +77,4 @@ CANCELLED / REJECTED 的 Epic 不参与自动流转（保持人工控制）。�
 
 ## 5. 前端
 
-状态 chip 颜色：NEW info · IN_PROGRESS primary · DONE warning · VERIFIED success · REJECTED error · CANCELLED default（灰）（`web/src/features/tasks/status.ts` 与后端迁移表一份）。「开始」直接提交；「完成」「验收」打开右侧完成证据面板（提交 hash、测试命令 / 是否通过 / 摘要、备注），自己验收时面板提示是否已有通过的测试；打回 / 重开 / 拒绝 / 重新提交 / 撤销弹窗要求写原因，原因存为 `review` feedback（撤销存为 `comment`），历史 comment 引用其 ID。
+状态 chip 颜色：NEW info · IN_PROGRESS primary · DONE warning · VERIFIED success · REJECTED error · CANCELLED default（灰）（`web/src/features/tasks/status.ts` 与后端迁移表一份）。「开始」直接提交；「完成」「验收」打开右侧完成证据面板（提交 hash、测试命令 / 是否通过 / 摘要、备注），自己验收时面板提示是否已有通过的测试；打回 / 重开 / 拒绝 / 重新提交 / 撤销弹窗要求写原因，原因作为 `review` feedback（撤销 / 恢复是 `comment`）随迁移**一次提交**（`feedback` 参数，同一事务），历史备注留空时由后端引用其 ID。

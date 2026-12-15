@@ -35,6 +35,8 @@ core_test_() ->
         {"search reads bypass the writer and survive reindex", fun search_concurrent_reads/0},
         {"search index merge reclaims dead revisions", fun search_merge/0},
         {"links", fun links/0},
+        {"transition with feedback is one transaction", fun transition_with_feedback/0},
+        {"dependency follows replacer", fun dependency_follows_replacer/0},
         {"stats overview", fun stats_overview/0},
         {"rate limiter", fun rate_limiter/0}
     ],
@@ -920,3 +922,98 @@ links() ->
     ?assertEqual(false, lists:any(fun(L) -> maps:get(<<"task">>, L) =:= <<"LN-3">> end, maps:get(<<"links">>, D))),
     ?assertEqual({error, not_found}, bosun_link:remove(<<"LO-1">>, <<"LN-3">>, <<"replaces">>)),
     {ok, #{<<"status">> := <<"CANCELLED">>}} = bosun_task:get(<<"LN-3">>).
+
+%% 迁移附带反馈：同一事务写；迁移被拒时反馈不落库（重试不会多出重复反馈）
+transition_with_feedback() ->
+    {ok, _} = bosun_project:create(#{<<"key">> => <<"TFB">>, <<"name">> => <<"t">>}),
+    {ok, _} = bosun_task:create(<<"TFB">>, #{<<"title">> => <<"t">>}),
+    {ok, _} = bosun_task:create(<<"TFB">>, #{<<"title">> => <<"dep">>}),
+    Fb = #{<<"content">> => <<"needs rework">>, <<"kind">> => <<"review">>},
+    %% 非法迁移（NEW → DONE）：整体回滚，feedback 一条都没有
+    ?assertEqual({error, {invalid_transition, new, done}},
+                 bosun_task_status:transition(<<"TFB-1">>, <<"DONE">>, #{feedback => Fb})),
+    ?assertEqual({ok, []}, bosun_feedback:list(<<"TFB-1">>)),
+    %% blocked 也回滚
+    {ok, _} = bosun_link:add(<<"TFB-1">>, <<"TFB-2">>, <<"depends_on">>, #{}),
+    ?assertEqual({error, {blocked, [<<"TFB-2">>]}},
+                 bosun_task_status:transition(<<"TFB-1">>, <<"IN_PROGRESS">>, #{feedback => Fb})),
+    {ok, #{<<"feedback_count">> := 0, <<"feedback">> := []}} = bosun_task:get(<<"TFB-1">>),
+    %% 反馈本身不合法：不迁移
+    ?assertMatch({error, {invalid, feedback, <<"feedback.content ", _/binary>>}},
+                 bosun_task_status:transition(<<"TFB-1">>, <<"REJECTED">>, #{feedback => #{<<"content">> => <<"  ">>}})),
+    ?assertMatch({error, {invalid, feedback, <<"feedback.kind ", _/binary>>}},
+                 bosun_task_status:transition(<<"TFB-1">>, <<"REJECTED">>, #{feedback => Fb#{<<"kind">> => <<"rant">>}})),
+    ?assertMatch({error, {invalid, feedback, _}},
+                 bosun_task_status:transition(<<"TFB-1">>, <<"REJECTED">>, #{feedback => <<"text">>})),
+    {ok, #{<<"status">> := <<"NEW">>}} = bosun_task:get(<<"TFB-1">>),
+    %% 成功：一次写入迁移 + 反馈，作者 = 操作者，备注缺省引用反馈 id
+    {ok, R} = bosun_task_status:transition(<<"TFB-1">>, <<"REJECTED">>, #{actor => <<"keel">>, feedback => Fb}),
+    ?assertMatch(#{<<"status">> := <<"REJECTED">>, <<"feedback_count">> := 1,
+                   <<"feedback">> := [#{<<"id">> := <<"TFB-1#1">>, <<"author">> := <<"keel">>, <<"kind">> := <<"review">>,
+                                        <<"content">> := <<"needs rework">>}]}, R),
+    ?assertMatch(#{<<"to">> := <<"REJECTED">>, <<"comment">> := <<"see TFB-1#1">>}, hd(maps:get(<<"history">>, R))),
+    %% 显式 comment 保留；kind 缺省 comment
+    {ok, R2} = bosun_task_status:transition(<<"TFB-1">>, <<"NEW">>, #{comment => <<"clarified">>,
+                                                                     feedback => #{<<"content">> => <<"scope narrowed">>}}),
+    ?assertMatch(#{<<"comment">> := <<"clarified">>}, hd(maps:get(<<"history">>, R2))),
+    ?assertMatch([_, #{<<"id">> := <<"TFB-1#2">>, <<"kind">> := <<"comment">>}], maps:get(<<"feedback">>, R2)),
+    %% 重试同一个已失败的迁移（REJECTED 已回 NEW，再 NEW → NEW 非法）不多出反馈
+    {error, {invalid_transition, new, new}} = bosun_task_status:transition(<<"TFB-1">>, <<"NEW">>, #{feedback => Fb}),
+    {ok, Fs} = bosun_feedback:list(<<"TFB-1">>),
+    ?assertEqual(2, length(Fs)),
+    %% 反馈进了检索索引
+    ok = bosun_search:sync(),
+    {ok, Hits} = bosun_search:search(<<"narrowed">>, #{kinds => [feedback]}),
+    ?assertMatch([#{task_id := <<"TFB-1">>} | _], Hits).
+
+%% 依赖跟随替代者（designs/12）：A depends_on B，B 被 C replaces（B 自动撤销）后 A 看 C；
+%% 可传递（C 又被 D 替代就看 D），防环；手动撤销且没人替代的 B 仍挡着 A
+dependency_follows_replacer() ->
+    {ok, _} = bosun_project:create(#{<<"key">> => <<"DR">>, <<"name">> => <<"d">>}),
+    [{ok, _} = bosun_task:create(<<"DR">>, #{<<"title">> => T})
+     || T <- [<<"a">>, <<"b">>, <<"c">>, <<"d">>, <<"e">>, <<"f">>, <<"g">>, <<"h">>, <<"i">>]],
+    %% DR-1 depends_on DR-2
+    {ok, _} = bosun_link:add(<<"DR-1">>, <<"DR-2">>, <<"depends_on">>, #{}),
+    ?assertEqual([<<"DR-2">>], bosun_link:blockers(<<"DR-1">>)),
+    %% DR-3 replaces DR-2：DR-2 自动撤销，DR-1 改等 DR-3（不再永远 blocked，也不是立刻放行）
+    {ok, _} = bosun_link:add(<<"DR-3">>, <<"DR-2">>, <<"replaces">>, #{}),
+    {ok, #{<<"status">> := <<"CANCELLED">>}} = bosun_task:get(<<"DR-2">>),
+    ?assertEqual([<<"DR-3">>], bosun_link:resolve(<<"DR-2">>)),
+    ?assertEqual([<<"DR-3">>], bosun_link:blockers(<<"DR-1">>)),
+    {ok, A1} = bosun_task:get(<<"DR-1">>),
+    ?assertMatch(#{<<"blocked">> := true}, A1),
+    %% 原链与历史不改写；详情里依赖项带 replaced_by / blocking
+    ?assertMatch([#{<<"type">> := <<"depends_on">>, <<"task">> := <<"DR-2">>, <<"status">> := <<"CANCELLED">>,
+                    <<"replaced_by">> := [<<"DR-3">>], <<"blocking">> := true}], maps:get(<<"links">>, A1)),
+    ?assertEqual({error, {blocked, [<<"DR-3">>]}}, bosun_task_status:transition(<<"DR-1">>, <<"IN_PROGRESS">>, #{})),
+    %% 传递：DR-4 replaces DR-3 → DR-1 等 DR-4
+    {ok, _} = bosun_link:add(<<"DR-4">>, <<"DR-3">>, <<"replaces">>, #{}),
+    ?assertEqual([<<"DR-4">>], bosun_link:blockers(<<"DR-1">>)),
+    %% BQL blocked 与统计同口径
+    {ok, #{<<"tasks">> := Q1}} = bosun_bql:query(<<"project = DR AND blocked = true">>, #{}),
+    ?assertEqual([<<"DR-1">>], [maps:get(<<"id">>, T) || T <- Q1]),
+    %% 替代者完成 → 放行
+    {ok, _} = bosun_task_status:transition(<<"DR-4">>, <<"IN_PROGRESS">>, #{}),
+    {ok, _} = bosun_task_status:transition(<<"DR-4">>, <<"DONE">>, #{}),
+    ?assertEqual([], bosun_link:blockers(<<"DR-1">>)),
+    {ok, A2} = bosun_task:get(<<"DR-1">>),
+    ?assertMatch(#{<<"blocked">> := false,
+                   <<"links">> := [#{<<"task">> := <<"DR-2">>, <<"replaced_by">> := [<<"DR-4">>], <<"blocking">> := false}]}, A2),
+    {ok, #{<<"tasks">> := []}} = bosun_bql:query(<<"project = DR AND blocked = true">>, #{}),
+    {ok, _} = bosun_task_status:transition(<<"DR-1">>, <<"IN_PROGRESS">>, #{}),
+    %% 手动撤销（没人替代）：行为不变，仍挡着
+    {ok, _} = bosun_link:add(<<"DR-5">>, <<"DR-6">>, <<"depends_on">>, #{}),
+    {ok, _} = bosun_task_status:transition(<<"DR-6">>, <<"CANCELLED">>, #{}),
+    ?assertEqual([<<"DR-6">>], bosun_link:blockers(<<"DR-5">>)),
+    {ok, #{<<"links">> := [#{<<"replaced_by">> := [], <<"blocking">> := true}]}} = bosun_task:get(<<"DR-5">>),
+    %% 防环：DR-8 与 DR-9 都已撤销且互相 replaces，解析能停下来，仍算未满足
+    {ok, _} = bosun_link:add(<<"DR-7">>, <<"DR-8">>, <<"depends_on">>, #{}),
+    {ok, _} = bosun_task_status:transition(<<"DR-8">>, <<"CANCELLED">>, #{}),
+    {ok, _} = bosun_task_status:transition(<<"DR-9">>, <<"CANCELLED">>, #{}),
+    {ok, _} = bosun_link:add(<<"DR-9">>, <<"DR-8">>, <<"replaces">>, #{}),
+    {ok, _} = bosun_link:add(<<"DR-8">>, <<"DR-9">>, <<"replaces">>, #{}),
+    ?assertEqual([<<"DR-9">>], bosun_link:resolve(<<"DR-8">>)),
+    ?assertEqual([<<"DR-9">>], bosun_link:blockers(<<"DR-7">>)),
+    %% 依赖被自己替代：算已满足
+    {ok, _} = bosun_link:add(<<"DR-5">>, <<"DR-6">>, <<"replaces">>, #{}),
+    ?assertNot(bosun_link:blocked(<<"DR-5">>)).

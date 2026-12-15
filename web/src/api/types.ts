@@ -17,6 +17,10 @@ export interface TaskLink {
   kind: TaskKind | null;
   actor: string;
   created_at: string;
+  /** 只在依赖出链上：这条依赖是否还挡着本任务（服务端按「依赖跟随替代者」算，designs/12） */
+  blocking?: boolean;
+  /** 只在依赖出链上：对端已被替代时实际要等的任务 id（可传递解析到最后的替代者）；没替代为 [] */
+  replaced_by?: string[];
 }
 
 /** Epic 进度：由子任务派生 */

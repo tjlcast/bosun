@@ -16,8 +16,7 @@ add_feedback() ->
     Schema = (obj([
         {task_id, str(<<"Task id, e.g. BOS-12">>)},
         {content, str(<<"Markdown text">>)},
-        {kind, enum(?KINDS, <<"comment (default): general note; review: human acceptance notes; question: you need a human decision - do not mark the task DONE; answer: reply to a question">>)},
-        {author, str(<<"Override the session identity for this call (normally omit; call identify once instead). Only this author can later revise the entry.">>)}
+        {kind, enum(?KINDS, <<"comment (default): general note; review: human acceptance notes; question: you need a human decision - do not mark the task DONE; answer: reply to a question">>)}
     ]))#{required => [<<"task_id">>, <<"content">>]},
     beamai_mcp_types:make_tool(
         <<"add_feedback">>,
@@ -32,8 +31,7 @@ update_feedback() ->
     Schema = (obj([
         {feedback_id, str(<<"Feedback id, e.g. BOS-12#3">>)},
         {content, str(<<"New markdown text (replaces the whole entry)">>)},
-        {kind, enum(?KINDS, <<"New kind (optional)">>)},
-        {author, str(<<"Must equal the entry's original author (defaults to the session identity)">>)}
+        {kind, enum(?KINDS, <<"New kind (optional)">>)}
     ]))#{required => [<<"feedback_id">>]},
     beamai_mcp_types:make_tool(
         <<"update_feedback">>,

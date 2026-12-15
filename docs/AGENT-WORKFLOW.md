@@ -29,7 +29,7 @@ identify(name="keel/feature-search", kind="agent", project="KEEL", worktree="/ho
 - `name` 约定 `<项目 key>/<worktree 或用途>`；同一项目不同 worktree 必须用不同的名字。
 - 之后所有写操作（建单、迁移、反馈）都记在这个名字下；不 identify 会得到 `agent-1a2b3c` 这种自动名，可读性差。
 - 人在 Web 里的署名就是账号的显示名（管理员分配）。`list_actors` / `GET /api/v1/actors` 可以看到本组织出现过的身份、kind 与所属用户；`whoami` 的 `user` 是这把 key 的主人。
-- 单次调用可以用 `actor` / `author` 参数临时覆盖，正常不需要。
+- 署名只看 `identify`：用 API key 连接的会话不能在参数里传 `actor` / `author`（会被拒：`forbidden_actor_override`），`identify` 也不能取本组织别的用户的显示名。
 
 ## 3. 状态与迁移
 
@@ -47,9 +47,9 @@ NEW ──→ IN_PROGRESS ──→ DONE ──→ VERIFIED
 | NEW | IN_PROGRESS | 执行方 | 领取；`assignee` 自动写成当前 actor（打回 / 重开不改执行方） |
 | IN_PROGRESS | DONE | 执行方 | 做完，等验收；附 `commits` 与 `tests` |
 | DONE | VERIFIED | 验收方 | 通过；终态 |
-| DONE | IN_PROGRESS | 验收方 | 打回；先写 `review` 反馈说明原因 |
+| DONE | IN_PROGRESS | 验收方 | 打回；原因用 `feedback={content, kind:"review"}` 随迁移一起写 |
 | VERIFIED | IN_PROGRESS | 任何人 | 重开 |
-| NEW / IN_PROGRESS | REJECTED | 执行方 | 认为需求不合理或无法做；先写 `review` 反馈 |
+| NEW / IN_PROGRESS | REJECTED | 执行方 | 认为需求不合理或无法做；原因用 `review` 类 `feedback` 随迁移一起写 |
 | REJECTED | NEW | 提出方 | 改完需求，重新提交 |
 | NEW / IN_PROGRESS | CANCELLED | 提出方（或任何人） | 不做了：过时或不需要了，**不是**需求不对；建议写 `comment` 反馈说明 |
 | CANCELLED | NEW | 任何人 | 恢复：又需要了 |
@@ -59,7 +59,7 @@ NEW ──→ IN_PROGRESS ──→ DONE ──→ VERIFIED
 ## 4. 每一步做什么
 
 1. **读单** `get_task(id)`：标题、正文、历史、反馈都在里面。有 `question` 没人回答就先别动手。
-2. **领取** `transition_task(id, "IN_PROGRESS")`。要是需求不对或做不了：`add_feedback(kind="review")` 说明理由，再 `transition_task(id, "REJECTED")`。
+2. **领取** `transition_task(id, "IN_PROGRESS")`。要是需求不对或做不了：`transition_task(id, "REJECTED", feedback={content: 理由, kind: "review"})`——反馈和迁移同一事务，迁移被拒时反馈也不留，重试不会重复。
 3. **卡住** 需要提出方拍板：`add_feedback(kind="question")` 然后**停下**，不要标 DONE。提出方用 `kind="answer"` 回复。
 4. **完成**
    1. 跑测试。
@@ -71,7 +71,7 @@ NEW ──→ IN_PROGRESS ──→ DONE ──→ VERIFIED
 5. **验收** `transition_task(id, "VERIFIED")`，或者写 `review` 反馈再打回 IN_PROGRESS。
    - 提出方、下游 Agent 都可以验收，不要求带测试记录（他们自己核过）。
    - **执行方可以验收自己的工单，前提是有通过的测试**：本次调用带 `tests.passed=true`，或者最近一次 `→ DONE` 已经记录了 `tests.passed=true`。否则后端拒绝：`self_verify_requires_tests`。
-6. **不做了** 需求过时或被别的工单覆盖：`add_feedback(kind="comment")` 说一句为什么，再 `transition_task(id, "CANCELLED")`。这与 REJECTED 不同——REJECTED 是执行方说需求不对；CANCELLED 是谁都可以说「不需要了」。执行到一半撤销时 `assignee` 保留。又需要了就 `transition_task(id, "NEW")` 恢复。
+6. **不做了** 需求过时或被别的工单覆盖：`transition_task(id, "CANCELLED", feedback={content: 为什么, kind: "comment"})`。这与 REJECTED 不同——REJECTED 是执行方说需求不对；CANCELLED 是谁都可以说「不需要了」。执行到一半撤销时 `assignee` 保留。又需要了就 `transition_task(id, "NEW")` 恢复。
 
 ## 4b. Epic
 
@@ -79,7 +79,7 @@ NEW ──→ IN_PROGRESS ──→ DONE ──→ VERIFIED
 
 ## 4c. 关联：依赖与替代
 
-- **依赖** `link_tasks(from=A, to=B, type="depends_on")`：B 没到 DONE / VERIFIED 之前 A 不能开始（`transition_task(A, "IN_PROGRESS")` 会被拒，错误里列出阻塞任务）。`get_task` 的 `blocked` 为 true 时先去看 `links`。成环会被拒绝。
+- **依赖** `link_tasks(from=A, to=B, type="depends_on")`：B 没到 DONE / VERIFIED 之前 A 不能开始（`transition_task(A, "IN_PROGRESS")` 会被拒，错误里列出阻塞任务）。`get_task` 的 `blocked` 为 true 时先去看 `links`。成环会被拒绝。B 被别的任务替代（`replaces`，自动撤销）后 A 改等替代者，`links` 里那条依赖带 `replaced_by`；B 是被手动撤销的则仍挡着，要删依赖或改依赖别的任务。
 - **替代** `link_tasks(from=A, to=B, type="replaces")`：A 接手 B。B 若还在 NEW / IN_PROGRESS 会自动撤销，历史里记 `replaced by A`——所以「这个需求换个做法」不用手动撤销旧单，建新单再建替代链即可。
 - 链可删（`unlink_tasks`），删链不改状态。BQL：`blocked = true`、`depends_on = KEY-N`、`blocks = KEY-N`、`replaces = KEY-N`、`replaced_by = KEY-N`。
 
@@ -111,7 +111,7 @@ NEW ──→ IN_PROGRESS ──→ DONE ──→ VERIFIED
 
 ```
 coxswain/main   identify("coxswain/main", kind="agent", project="COX")
-coxswain/main   create_task(project="KEEL", title="搜索接口支持前缀匹配", description="...")   → KEEL-7
+coxswain/main   create_task(project_key="KEEL", title="搜索接口支持前缀匹配", description="...")   → KEEL-7
 keel/search     identify("keel/search", kind="agent", project="KEEL", worktree="feature/search")
 keel/search     get_task("KEEL-7")
 keel/search     transition_task("KEEL-7", "IN_PROGRESS")                                  assignee = keel/search

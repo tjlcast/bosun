@@ -20,7 +20,7 @@
     "milestone (fixversion; name or id, `milestone = active` = the project's current release, `milestone IS EMPTY` = backlog) | milestone_status (planning, active, released)\n\n"
     "Operators: = != ~ !~ > >= < <= | IN (a, b) | NOT IN (a, b) | IS EMPTY | IS NOT EMPTY | AND OR NOT | parentheses | "
     "ORDER BY field [ASC|DESC], ...\n\n"
-    "- `~` is full-text (text, feedback) or substring (title, description, id, labels, created_by); "
+    "- `~` is full-text (text, feedback) or case-insensitive substring (title, description, id, labels, created_by, assignee); "
     "= on labels means \"has this label\".\n"
     "- Dates: 2026-09-01, 2026-09-01T10:00, now, relative -7d -2w -12h -30m.\n"
     "- Values may be bare words or double-quoted strings; keywords and field names are case-insensitive.\n"

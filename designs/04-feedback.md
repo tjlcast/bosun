@@ -30,6 +30,8 @@ Feedback 是任务下**不可变、只追加**的 Markdown 记录，用于人与
 
 `add/2`（事务内分配 `#N`、刷新 task.updated_at）、`revise/2`、`list/1`（含作废，seq 升序）、`get/1`、`count/1`（有效数）。
 
+给状态迁移用的两件（0.1.6）：`draft/1` 校验 `{content, kind}`，`append_in_tx/4` 在调用方事务里写一条并返回 `feedback_seq` 加一的任务（调用方写回）。`bosun_task_status:transition/3` 的 `feedback` 选项用它们把反馈与迁移放进同一事务——迁移失败反馈不落库（见 03 §4）。`add/2` 也走 `append_in_tx/4`，编号规则只有一处。
+
 ## 4. REST
 
 | 方法 | 路径 | 成功 | 错误 |
@@ -40,7 +42,7 @@ Feedback 是任务下**不可变、只追加**的 Markdown 记录，用于人与
 
 ## 5. MCP 工具
 
-`add_feedback(task_id, content, kind?, author?)` · `update_feedback(feedback_id, content?, kind?, author?)`（修订，返回新条） · `list_feedback(task_id)`。`get_task` 内嵌全部 feedback。
+`add_feedback(task_id, content, kind?)` · `update_feedback(feedback_id, content?, kind?)`（修订，返回新条） · `list_feedback(task_id)`。打回 / 拒绝 / 撤销的原因用 `transition_task` 的 `feedback` 参数随迁移一起写（同一事务），不要先 `add_feedback` 再迁移。作者 = 会话 `identify` 的名字；schema 里的 `author?` 在绑定 API key 的会话里会被拒（13 §4.3）。REST 的作者 = 登录用户。`get_task` 内嵌全部 feedback。
 
 ## 6. 前端
 

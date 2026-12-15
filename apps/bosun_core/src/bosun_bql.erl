@@ -4,7 +4,7 @@
 %%%   project = BOS AND status IN (NEW, IN_PROGRESS) AND labels = backend
 %%%     AND text ~ "mcp 创建" AND updated >= -7d ORDER BY priority DESC, updated DESC
 %%%
-%%% 字段：project(key) · id · status · priority · labels(label) · created_by(creator, reporter) · assignee · kind · epic
+%%% 字段：project(key) · id · status · priority · labels(label) · created_by(creator, reporter, requester) · assignee · kind · epic
 %%%       · title · description · text（BM25：标题/正文/标签/反馈）· feedback（BM25：只搜反馈）
 %%%       · created · updated（日期：2026-09-01 / 2026-09-01T10:00 / -7d -2w -3h / now）
 %%%       · question（true = 有待回答的提问）· feedback_count

@@ -14,7 +14,7 @@ import { paths } from '@/routes/paths';
 import { StatusIcon } from '@/features/tasks/StatusIcon';
 import { STATUS_LABEL } from '@/features/tasks/status';
 import LinkPanel from './LinkPanel';
-import { LINK_TYPE_LABEL } from './linkTypes';
+import { LINK_TYPE_LABEL, isBlocking } from './linkTypes';
 
 interface Props {
   task: Task;
@@ -27,8 +27,6 @@ const GROUPS: { key: string; title: string; match: (l: TaskLink) => boolean }[] 
   { key: 'rep', title: '替代', match: (l) => l.type === 'replaces' && l.direction === 'out' },
   { key: 'repby', title: '被替代', match: (l) => l.type === 'replaces' && l.direction === 'in' },
 ];
-
-const unmet = (l: TaskLink) => l.type === 'depends_on' && l.direction === 'out' && l.status !== 'DONE' && l.status !== 'VERIFIED';
 
 // 关联卡片：按 依赖 / 被依赖 / 替代 / 被替代 分组；两端都能删（删的是同一条链）
 const LinksCard = ({ task, onChanged }: Props) => {
@@ -75,14 +73,28 @@ const LinksCard = ({ task, onChanged }: Props) => {
               <div className="mt-1.5 space-y-1.5">
                 {items.map((l) => (
                   <div key={`${l.type}-${l.direction}-${l.task}`} className="group flex min-w-0 items-center gap-2">
-                    {unmet(l) && (
+                    {isBlocking(l) && (
                       <Tooltip>
                         <TooltipTrigger asChild><Lock className="size-4 text-muted-foreground" /></TooltipTrigger>
-                        <TooltipContent>未完成，阻塞本任务开始</TooltipContent>
+                        <TooltipContent>{l.replaced_by?.length ? `替代者 ${l.replaced_by.join('、')} 未完成，阻塞本任务开始` : '未完成，阻塞本任务开始'}</TooltipContent>
                       </Tooltip>
                     )}
                     <Badge variant="outline" className="shrink-0 cursor-pointer font-mono text-xs" onClick={() => navigate(paths.task(l.task))}>{l.task}</Badge>
                     <button type="button" className="min-w-0 flex-1 truncate text-left text-sm" onClick={() => navigate(paths.task(l.task))}>{l.title ?? '（已不存在）'}</button>
+                    {l.replaced_by && l.replaced_by.length > 0 && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            已由{' '}
+                            {l.replaced_by.map((r, i) => (
+                              <span key={r}>{i > 0 && '、'}<button type="button" className="font-mono hover:underline" onClick={() => navigate(paths.task(r))}>{r}</button></span>
+                            ))}
+                            {' '}替代
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>原依赖已被替代撤销，改为等替代者完成</TooltipContent>
+                      </Tooltip>
+                    )}
                     {l.status && (
                       <Tooltip><TooltipTrigger asChild><span className="shrink-0"><StatusIcon status={l.status} /></span></TooltipTrigger><TooltipContent>{STATUS_LABEL[l.status]}</TooltipContent></Tooltip>
                     )}

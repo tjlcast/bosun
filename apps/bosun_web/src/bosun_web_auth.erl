@@ -83,7 +83,7 @@ session_token(Req) ->
         _:_ -> undefined
     end.
 
-%% Bearer key 和 MCP 用同一套权限模型；Cookie 会话主体没有 key scopes，不受限。
+%% Bearer key 和 MCP 用同一套权限模型（读也要 read）；Cookie 会话主体没有 key scopes，不受限。
 authorize_scope(Req, #{via := api_key}) ->
     Scope = required_scope(cowboy_req:method(Req), path_segments(Req)),
     case Scope =:= none orelse bosun_scope:has_scope(Scope) of
@@ -95,7 +95,9 @@ authorize_scope(_, _) -> ok.
 path_segments(Req) ->
     binary:split(cowboy_req:path(Req), <<"/">>, [global]).
 
-%% 只拦写接口；读接口继续靠 bosun_scope 的组织 / 项目隔离。
+%% 与 MCP 的 authorize_tool 同一语义：读接口（GET / HEAD）要 `read'，`*' 或 scopes 未设置
+%% 视为全部，write / manage 不隐含 read（0.1.6 起；以前读接口不查 scope，只有 write 的 key 也能读）。
+%% `GET /auth/me' 相当于 MCP 的 whoami，始终可用；OPTIONS 不碰数据。
 %% 没列出来的**非只读方法一律要 manage**（缺省拒绝）：以前缺省放行，`POST /keys/:id' 这种
 %% 表里没有的路径被只读 key 拿来轮换别的 key。新加写接口忘了登记时，宁可拦错也不放错。
 required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"keys">>]) -> <<"manage">>;
@@ -121,7 +123,9 @@ required_scope(<<"DELETE">>, [_, <<"api">>, <<"v1">>, <<"filters">>, _]) -> <<"m
 required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"import">>]) -> <<"manage">>;
 required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"auth">>, <<"password">>]) -> <<"manage">>;
 required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"auth">>, <<"logout">>]) -> none;
-required_scope(Method, _) when Method =:= <<"GET">>; Method =:= <<"HEAD">>; Method =:= <<"OPTIONS">> -> none;
+required_scope(<<"GET">>,    [_, <<"api">>, <<"v1">>, <<"auth">>, <<"me">>]) -> none;
+required_scope(<<"OPTIONS">>, _) -> none;
+required_scope(Method, _) when Method =:= <<"GET">>; Method =:= <<"HEAD">> -> <<"read">>;
 required_scope(_, _) -> <<"manage">>.
 
 %% MCP 工具在会话进程里执行；把主体绑到那个进程，工具调用前从它取作用域

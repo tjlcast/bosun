@@ -1,6 +1,6 @@
 # 07 · Web 前端
 
-React 19 + TypeScript + Vite + shadcn/ui（Radix）+ Tailwind CSS v4；react-router 7；SWR + axios；sonner（提示）；dayjs；
+React 19 + TypeScript + Vite + shadcn/ui（Radix）+ Tailwind CSS v4；react-router 8；SWR + axios；sonner（提示）；dayjs；
 @dnd-kit（看板拖拽）；CodeMirror 6（BQL 编辑器）；Milkdown Crepe + react-markdown + Mermaid（见 06）；cmdk（搜索式下拉）。
 界面风格参照 shadcn dashboard（卡片、统计卡片、右侧面板）。
 
@@ -14,7 +14,7 @@ web/src/
 ├── routes/       router · paths
 ├── layouts/      MainLayout（侧栏：工作区 / 项目（含进行中的 milestone 子项）/ 筛选器 / 管理；顶栏全局搜索、主题切换）
 ├── components/   ui/*（shadcn）· markdown/* · SidePanel · FormField · Section · ConfirmDialog · TaskIdChip · ProjectMark · RelativeTime · GlobalSearch · …
-├── features/     auth · projects · tasks · board · milestones · dashboard · status · feedback · links · query · filters · account · org · data
+├── features/     auth · projects · tasks · board · milestones · dashboard · status · feedback · links · query · filters · account · org
 └── pages/        Login · Register · Projects · ProjectTasks · Milestones · TaskDetail · Query · Data · Account · Org · NotFound
 ```
 
@@ -30,6 +30,8 @@ web/src/
 | `/query?q=\|filter=` | BQL 查询 |
 | `/account` · `/org` · `/data` | 账户与 API key · 组织与用户（管理员）· 数据导入导出（管理员） |
 
+页面都按路由懒加载（`routes/router.tsx` 的 `lazy`），首屏只带登录闸门与布局；Milkdown 编辑器与 mermaid 也各自懒加载。mermaid 自带的 elk 布局块（约 1.5 MB，elkjs 单个编译产物）拆不开，`vite.config.ts` 的块大小警告上限因此是 1600 kB。
+
 ## 项目任务页（`/projects/:key`）
 
 - 范围 `m`：某个 milestone、`backlog`（待规划）、`all`（全部任务）。不写时：要看板 → 进行中的 milestone，没有就待规划；要列表 → 全部。
@@ -40,7 +42,9 @@ web/src/
 ## 约定
 
 - 写操作直接调 axios，成功后 `mutate` 相关 key；任务详情与 feedback 15s 轮询。
-- 错误：400 → 表单字段；404 → 页面级；409 → snackbar；其他 → snackbar。
+- 一个用户动作只发一个写请求：打回 / 拒绝 / 撤销等面板（`TransitionPanel`）把原因作为 `feedback` 随 `POST /transition` 一起提交（后端同一事务），不再先 `POST /feedback` 再迁移——迁移失败重试会多出重复反馈（0.1.6）。完成 / 验收面板（`CompletePanel`）、看板拖拽、「开始」按钮本来就只有迁移一个请求。
+- 依赖是否挡路、实际要等谁以服务端为准：依赖出链的 `blocking` / `replaced_by`（12），`features/links/linkTypes.ts` 的 `isBlocking` / `blockerIds` 统一取用，「被阻塞」chip、提示条、「开始」按钮 tooltip、关联卡片都用它。
+- 错误：400 → 表单字段；404 → 页面级；409 及其他 → toast（sonner，`useApiError`）。
 - **所有带输入的弹窗**都是右侧面板（`SidePanel`）：`size="md"` 给几个单行输入的短表单（项目设置、新建项目、用户、密码、API Key、关联、筛选器、milestone），`lg`（屏宽 2/3）给带大段 Markdown 的（新建任务、Feedback、发布面板）。纯确认用 `ConfirmDialog`，不用原生 `window.confirm` / `prompt`。
 - 表单项统一用 `FormField`（标签 / 控件 / 说明或错误，上下各 8px），不各写各的间距。
 - 小号 chip 统一「标签」观感（`SoftChip` 淡底色）。

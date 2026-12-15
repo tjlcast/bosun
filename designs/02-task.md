@@ -41,7 +41,7 @@ Epic 是 `kind = epic` 的任务：一个整体目标，普通任务通过 `epic
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/projects/:key/tasks?status=&q=&kind=&epic=&priority=&assignee=&attention=&milestone=&sort=&limit=&offset=` | 摘要列表 `{tasks, total}` |
+| GET | `/api/v1/projects/:key/tasks?status=&label=&q=&kind=&epic=&priority=&assignee=&attention=&milestone=&sort=&limit=&offset=` | 摘要列表 `{tasks, total}` |
 | POST | `/api/v1/projects/:key/tasks` | 201 task（409 archived） |
 | GET / PATCH | `/api/v1/tasks/:id` | 详情 / 改字段 |
 | GET | `/api/v1/search?q=&project=&limit=` | 全文检索 |

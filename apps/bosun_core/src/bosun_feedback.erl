@@ -7,6 +7,11 @@
 
 -export([add/2, revise/2, list/1, get/1, count/1]).
 -export([read_dirty/1, read_in_tx/1, parse_kind/1]).
+%% 状态迁移附带反馈（同一事务）用
+-export([draft/1, append_in_tx/4]).
+
+-type draft() :: #{content := binary(), kind := comment | review | question | answer}.
+-export_type([draft/0]).
 
 %% @doc 追加 feedback。
 %% Input: #{<<"content">>, <<"author">> (缺省 user), <<"kind">> (缺省 comment)}
@@ -21,15 +26,9 @@ add(TaskId0, Input) when is_map(Input) ->
                         case bosun_task:read_in_tx(TaskId, write) of
                             [] -> bosun_store:abort(not_found);
                             [T] ->
-                                Seq = T#task.feedback_seq + 1,
                                 Now = bosun_util:now_ms(),
-                                F = #feedback{id = bosun_id:feedback_id(TaskId, Seq),
-                                              task_id = TaskId, seq = Seq,
-                                              author = Author, kind = Kind,
-                                              content = Content, created_at = Now,
-                                              supersedes = undefined, superseded_by = undefined},
-                                ok = mnesia:write(F),
-                                ok = mnesia:write(T#task{feedback_seq = Seq, updated_at = Now}),
+                                {T1, F} = append_in_tx(T, #{content => Content, kind => Kind}, Author, Now),
+                                ok = mnesia:write(T1#task{updated_at = Now}),
                                 bosun_json:feedback_to_map(F)
                         end
                     end));
@@ -78,6 +77,28 @@ revise(Id0, Input) when is_map(Input) ->
             end;
         {error, _} = E -> E
     end.
+
+%% @doc 校验一条待写的 feedback：content 非空、kind 合法（缺省 comment）。
+%% Input 用二进制键 <<"content">> / <<"kind">>（REST body / MCP 参数原样传进来）。
+-spec draft(map()) -> {ok, draft()} | {error, term()}.
+draft(Input) when is_map(Input) ->
+    case validate_new(Input) of
+        {ok, Content, _Author, Kind} -> {ok, #{content => Content, kind => Kind}};
+        {error, _} = E -> E
+    end.
+
+%% @doc 事务内追加一条 feedback：写 #feedback{}，返回 feedback_seq 已加一的任务（**调用方负责写回**）
+%% 和新记录。add/2 与 bosun_task_status:transition/3（迁移附带反馈）共用。
+-spec append_in_tx(#task{}, draft(), binary(), integer()) -> {#task{}, #feedback{}}.
+append_in_tx(#task{id = TaskId} = T, #{content := Content, kind := Kind}, Author, Now) ->
+    Seq = T#task.feedback_seq + 1,
+    F = #feedback{id = bosun_id:feedback_id(TaskId, Seq),
+                  task_id = TaskId, seq = Seq,
+                  author = Author, kind = Kind,
+                  content = Content, created_at = Now,
+                  supersedes = undefined, superseded_by = undefined},
+    ok = mnesia:write(F),
+    {T#task{feedback_seq = Seq}, F}.
 
 %% @doc 任务的全部 feedback（含作废），按 seq 升序。
 -spec list(term()) -> {ok, [map()]} | {error, term()}.

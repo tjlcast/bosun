@@ -43,10 +43,10 @@
 3. ~~bosun_search 是单进程串行~~ **已做（2026-11-19 第二轮）**：读直接用发布在 `persistent_term` 的句柄，不经写进程；索引目录按代（`gen-<N>`），重建在新一代里建好再换，重建期间检索不等也不失败（designs/08）。
 4. **BQL / 列表每次全表扫**：`bosun_bql:query` 把全部任务读出来逐条求值，`blocked` 排序时每次比较都读关联表。任务上万之前不是问题。本次只把可见性检查从逐条改成逐项目。
 5. ~~BQL `feedback_count` 与任务摘要口径不同~~ **已做（第二轮）**：BQL 也只数有效条数（修订作废的不算），docs/BQL.md、designs/09 同步。
-6. **REST 读接口不看 `read` scope**：只有写接口按 scope 拦；一个只有 `write` 的 key 也能读。MCP 那边读工具是要 `read` 的。
-7. **TransitionPanel 先写 Feedback 再迁移**，迁移失败重试会多出一条相同的 Feedback。彻底的做法是 transition 接口收 `feedback`，同一事务落库。
+6. ~~REST 读接口不看 `read` scope~~ **已做（2026-12-14，0.1.6）**：Bearer key 打 REST 读接口（GET / HEAD）要 `read`，与 MCP `authorize_tool` 同一语义（`*` / 未设置 = 全部，write 不隐含 read；`GET /auth/me` 例外）；Cookie 会话不受影响。行为变更，见 CHANGELOG 与 designs/13 §4.1。
+7. ~~TransitionPanel 先写 Feedback 再迁移~~ **已做（2026-12-14，0.1.6）**：`POST /transition` 与 MCP `transition_task` 收可选 `feedback {content, kind}`，和迁移同一 Mnesia 事务（迁移失败不落库，`comment` 留空时备注引用反馈 id）；`TransitionPanel` 改为一次调用（designs/03 §4、04、07）。
 8. ~~前端样式遗留~~ **已做（第二轮）**：`--md-*` / hljs / `--crepe-*` 配色按迁移前的取值补回（`styles/markdown.css`）、编辑器最小高度与手柄留边恢复；侧栏高亮改成自己算 `aria-current`。主题状态也收成了一个 store（`hooks/use-theme.ts`，`useSyncExternalStore`）：布局、markdown / mermaid、toast 都订阅它；偏好只在与系统不同的时候落盘，与系统一致即跟随系统。
-9. **前端体积 / 请求**：路由没有懒加载（首屏带上 Query / Data / Org / Account）；写操作后串行等好几个重拉；普通任务详情每次拉 500 条 Epic 摘要。
-10. **依赖里没人用的包**：`@radix-ui/react-tabs`、`@radix-ui/react-scroll-area` 及对应的 `ui/*.tsx`；`tsconfig.app.json` 的 `strict: false`。
+9. **前端体积 / 请求**：~~路由没有懒加载（首屏带上 Query / Data / Org / Account）~~ **已做（2026-12-14，0.1.6）**：页面按路由懒加载，首屏入口块 1.74 MB → 631 kB；写操作后串行等好几个重拉；普通任务详情每次拉 500 条 Epic 摘要。
+10. **依赖里没人用的包**：~~`@radix-ui/react-tabs`~~（2026-12-14 核对：任务详情页已用上 `ui/tabs`）、`@radix-ui/react-scroll-area` 及 `ui/scroll-area.tsx` 仍没人用；`tsconfig.app.json` 的 `strict: false` 仍在。
 11. **整库备份不含组织 / 用户 / key**：`export` 是给「搬数据」用的，不是灾备；完整备份要拷 `data/mnesia/`，或者加一个系统作用域的全表导出。
-12. **`replaces` 撤销的任务会让依赖它的任务永远 blocked**（依赖只认 DONE / VERIFIED）。是不是该把依赖转给替代者，要产品上定。
+12. ~~`replaces` 撤销的任务会让依赖它的任务永远 blocked~~ **已做（2026-12-14，0.1.6）**：定为「依赖跟随替代者」——B 已撤销且被 C replaces 时 A 改看 C（可传递、防环），不改写链与历史；手动撤销（没人替代）不变。所有 blocked 判断走 `bosun_link:blockers/1` → `resolve/1`（designs/12）。

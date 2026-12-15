@@ -28,7 +28,7 @@
 
 概览（逐项说明见 [docs/FEATURES.md](docs/FEATURES.md)）：
 
-1. **组织与账号**：注册组织（邮箱验证码），注册人是管理员；组织之间完全隔离；Web 登录会话，Agent / 脚本用每个用户自己建的 API key（`read` / `write` / `manage`、项目白名单、可轮换）（[设计 13](designs/13-org-auth.md)）
+1. **组织与账号**：注册组织（邮箱验证码），注册人是管理员；组织之间完全隔离；Web 登录会话，Agent / 脚本用每个用户自己建的 API key（`read` / `write` / `manage` 互不隐含，MCP 与 REST 同一套权限；项目白名单、可轮换）（[设计 13](designs/13-org-auth.md)）
 2. **项目与任务**：项目 Key 成为任务编号前缀（`BOS-12`）；优先级、标签、执行人、Markdown 描述（Milkdown，GFM + Mermaid）
 3. **状态与验收**：`新建 → 进行中 → 已完成 → 已验收`，可打回 / 重开；执行方可拒绝、提出方重新提交；不需要了可撤销、可恢复；完成带提交与测试证据，执行方自己验收必须有通过的测试
 4. **反馈**：说明 / 评审 / 提问 / 回答，不可变（修订 = 新版本 + 旧版本作废）
@@ -41,13 +41,13 @@
 
 ## 运行
 
-依赖：Erlang/OTP ≥ 27、rebar3、Node ≥ 20、pnpm、cmake + libicu-dev（bitcask NIF）。本机开发用 `_checkouts/` 指向上游源码：
+依赖：Erlang/OTP ≥ 27、rebar3、Node 26+（`web/package.json` 的 `engines`，Docker 构建也用 node 26）、pnpm 10、cmake + libicu-dev（bitcask NIF）。Node 25 起不再自带 corepack，用 node 26 时 pnpm 另装（`npm i -g pnpm@10`）。本机开发用 `_checkouts/` 指向上游源码：
 
 ```bash
 mkdir -p _checkouts
 ln -s ~/workspace/beamai/apps/beamai_core      _checkouts/beamai_core
 ln -s ~/workspace/beamai_extra/apps/beamai_mcp _checkouts/beamai_mcp
-ln -s ~/workspace/bitcask                      _checkouts/bitcask
+ln -s ~/workspace/bitcask/apps/bitcask         _checkouts/bitcask   # bitcask 是 umbrella，核心在 apps/bitcask
 ```
 
 ```bash
@@ -66,7 +66,7 @@ rebar3 shell                # 交互式
 
 - 注册人是组织管理员；在「组织与用户」页给同事建账号（邮箱 + 显示名 + 初始密码，线下告知；用户登录后可改密）。管理员还能停用 / 恢复 / 改角色 / 重置密码，并负责导入导出。
 - 显示名就是任务历史 / Feedback 里的署名；Agent 通过 MCP 写入时署 `identify` 的名字，同时记在 key 主人的账号下。
-- 每个用户在「账户与 API Key」页给自己的 Agent 建 key（`bsk_…`，只显示一次，可撤销）。`/mcp` 只认 `Authorization: Bearer <key>`；REST 也接受 Bearer（脚本用）。
+- 每个用户在「账户与 API Key」页给自己的 Agent 建 key（`bsk_…`，只显示一次，可撤销）。`/mcp` 只认 `Authorization: Bearer <key>`；REST 也接受 Bearer（脚本用）。Bearer key 的权限 MCP 与 REST 一致：读（含 REST 的全部 GET）要 `read`，任务协作要 `write`，项目 / milestone / 筛选器 / key 管理要 `manage`，`write` 不隐含 `read`（0.1.6 起；`GET /api/v1/auth/me` 始终可用）。Web 登录会话不受 key 权限限制。
 - 项目 key 全局唯一；别的组织占了就换一个。
 - **从无认证版本升级**：旧项目没有组织，任何人都看不到。注册组织后在 shell 里收编一次：
   `bin/bosun remote_console` → `bosun_org:adopt_orphans(<<"o1">>).`（开发时 `rebar3 shell` 同理；`o1` 是组织 id，「组织」页能看到）。
@@ -81,7 +81,7 @@ cd web && pnpm dev          # http://localhost:5173
 ## 生产 release
 
 ```bash
-scripts/build-release.sh    # 前端 + rebar3 as prod tar → _build/prod/rel/bosun/bosun-0.1.0.tar.gz
+scripts/build-release.sh    # 前端 + rebar3 as prod tar → _build/prod/rel/bosun/bosun-<vsn>.tar.gz（vsn 取 rebar.config，当前 0.1.6）
 ```
 
 解压后 `bin/bosun foreground|start|stop|remote_console`。自带 ERTS，只能在同 OS / 架构上跑。环境变量（见 `release.env.example`）：
@@ -95,13 +95,15 @@ scripts/build-release.sh    # 前端 + rebar3 as prod tar → _build/prod/rel/bo
 | `BOSUN_COOKIE_SECURE` | `false` | https 部署设 `true`，登录 Cookie 加 `Secure` |
 | `BOSUN_TRUST_PROXY` | `false` | 前面有反向代理时设 `true`：登录 / 发验证码的限流按 `X-Forwarded-For` 最右一项算来源 IP。不设则所有人共用代理那一个 IP 的额度；没有代理别开 |
 
+`BOSUN_COOKIE_SECURE` / `BOSUN_TRUST_PROXY` 认 `true` 或 `1`。只能在 `sys.config`（release 里是 `releases/<vsn>/sys.config`）改的：`{bosun_web, [{rate_limits, #{login_ip_email => {10, 900000}, ...}}]}` 调认证限流的上限（缺省值见 [设计 13 §4.4](designs/13-org-auth.md)，`{rate_limits, off}` 整个关掉）；`{bosun_core, [{search_merge_interval, 毫秒 | off}, {search_merge_min_dead_bytes, 字节}]}` 调检索索引的定时回收（缺省 6 小时、1 MB，见 [设计 08](designs/08-search.md)）。
+
 ### systemd
 
 `deploy/bosun.service` + `deploy/bosun.env`（安装步骤写在 unit 文件头部）：解压到 `/opt/bosun`，数据放 `/var/lib/bosun`，`systemctl enable --now bosun`，日志 `journalctl -u bosun -f`。
 
 ### Docker Compose
 
-根目录 `Dockerfile` + `docker-compose.yml`：多阶段构建（前端 → rebar3 release → slim 运行镜像），数据目录用宿主机目录挂到 `/var/lib/bosun`（当前为 `/home/david/apps/bosun`，按需改 `volumes`）：
+根目录 `Dockerfile` + `docker-compose.yml`：多阶段构建（前端用 `node:26-trixie-slim` → `erlang:28` 里 rebar3 release → `debian:trixie-slim` 运行镜像），数据目录用宿主机目录挂到 `/var/lib/bosun`（当前为 `/home/david/apps/bosun`，按需改 `volumes`）：
 
 ```bash
 scripts/docker-up.sh                # 构建并启动，镜像名 bosun:<版本>（版本取 rebar.config，另打 bosun:latest）；首次较久（bitcask 的 C++ NIF 要编一遍）
@@ -113,9 +115,9 @@ docker compose down                 # 数据在卷里，不会丢
 
 ### FreeBSD
 
-`deploy/freebsd/bosun` 是 rc.d 脚本（`daemon(8)` 托管 `bin/bosun foreground`），安装步骤与 `rc.conf` 变量写在脚本头部：`install -m 555 deploy/freebsd/bosun /usr/local/etc/rc.d/bosun && sysrc bosun_enable=YES && service bosun start`，变量 `bosun_root` / `bosun_data_dir` / `bosun_http_ip` / `bosun_http_port` / `bosun_log`。
+`deploy/freebsd/bosun` 是 rc.d 脚本（`daemon(8)` 托管 `bin/bosun foreground`），安装步骤与 `rc.conf` 变量写在脚本头部：`install -m 555 deploy/freebsd/bosun /usr/local/etc/rc.d/bosun && sysrc bosun_enable=YES && service bosun start`，变量 `bosun_user` / `bosun_root` / `bosun_data_dir` / `bosun_http_ip` / `bosun_http_port` / `bosun_log` / `bosun_env`。
 
-在 FreeBSD 上构建：`pkg install erlang rebar3 cmake icu node22 npm-node22 && npm i -g pnpm`；bitcask 的 NIF 是 C++23，用系统 clang（FreeBSD 14+）；release 自带 ERTS，必须在目标 OS / 架构上 `scripts/build-release.sh`。未在真机上验证过，遇到问题看 `/var/log/bosun/bosun.log`。
+在 FreeBSD 上构建：`pkg install erlang rebar3 cmake icu node26 npm-node26 && npm i -g pnpm@10`；bitcask 的 NIF 是 C++23，用系统 clang（FreeBSD 14+）；release 自带 ERTS，必须在目标 OS / 架构上 `scripts/build-release.sh`。未在真机上验证过，遇到问题看 `/var/log/bosun/bosun.log`。
 
 `bin/export.sh` / `bin/import.sh` 随 release 一起打包（用法见下文「备份与迁移」）。节点名固定 `-sname bosun`（`config/prod.vm.args`）；与本机开发节点同时跑会冲突，改 `releases/<vsn>/vm.args` 即可。
 
@@ -152,7 +154,7 @@ claude mcp add --transport http --scope user bosun http://127.0.0.1:5000/mcp \
                              "headers": { "Authorization": "Bearer ${BOSUN_API_KEY}" } } } }
 ```
 
-`claude mcp list` 能看到 bosun 即可；没有 key 或 key 被撤销时 `/mcp` 回 401。建议在该仓库的 `CLAUDE.md` 里写一句「本项目的任务在 Bosun 项目 `KEEL` 里；调用 bosun 工具时 actor/author 用 `keel`；开工前 `transition_task` 到 IN_PROGRESS，完成后 `add_feedback` 再置 DONE 并带上 `commits` / `tests`」——完整规则见 [`docs/AGENT-WORKFLOW.md`](docs/AGENT-WORKFLOW.md)（可在其他仓库的 `CLAUDE.md` 里用 `@~/workspace/bosun/docs/AGENT-WORKFLOW.md` 引用），MCP 资源 `bosun://workflow` 返回其英文版。也可以直接用提示 `/bosun:work_on_task KEEL-1` 把任务全文拉进上下文。
+`claude mcp list` 能看到 bosun 即可；没有 key 或 key 被撤销时 `/mcp` 回 401。建议在该仓库的 `CLAUDE.md` 里写一句「本项目的任务在 Bosun 项目 `KEEL` 里；会话开始先 `identify(name="keel/<worktree>", kind="agent", project="KEEL")`；开工前 `transition_task` 到 IN_PROGRESS，完成后 `add_feedback` 再置 DONE 并带上 `commits` / `tests`」（用 API key 连接的会话不能再在参数里传 `actor` / `author`，署名只看 `identify`）——完整规则见 [`docs/AGENT-WORKFLOW.md`](docs/AGENT-WORKFLOW.md)（可在其他仓库的 `CLAUDE.md` 里用 `@~/workspace/bosun/docs/AGENT-WORKFLOW.md` 引用），MCP 资源 `bosun://workflow` 返回其英文版。也可以直接用提示 `/bosun:work_on_task KEEL-1` 把任务全文拉进上下文。
 
 工具（28）：`identify` `whoami` `list_actors` `list_projects` `get_project` `create_project` `update_project` `list_tasks` `search_tasks` `get_task` `create_task` `update_task` `transition_task` `link_tasks` `unlink_tasks` `list_milestones` `get_milestone` `create_milestone` `update_milestone` `transition_milestone` `assign_milestone` `add_feedback` `update_feedback` `list_feedback` `query_tasks` `list_filters` `save_filter` `delete_filter`；资源 `bosun://projects`、`bosun://workflow`、`bosun://bql`；提示 `work_on_task`。
 
@@ -166,22 +168,22 @@ claude mcp add --transport http --scope user bosun http://127.0.0.1:5000/mcp \
 | GET | `/api/v1/auth/me`（`{user, org, via}`） |
 | GET / PATCH | `/api/v1/org`（PATCH admin） |
 | GET / POST | `/api/v1/users`；GET / PATCH `/api/v1/users/:id`（admin；`name role status password`） |
-| GET / POST | `/api/v1/keys`（POST 返回明文 `key`，仅一次）；DELETE `/api/v1/keys/:id`（撤销）；POST `/api/v1/keys/:id/rotate`（轮换，返回新明文） |
+| GET / POST | `/api/v1/keys`（POST `{name, scopes?, project_keys?, expires_at?}`，返回明文 `key`，仅一次）；DELETE `/api/v1/keys/:id`（撤销）；POST `/api/v1/keys/:id/rotate`（轮换，返回新明文） |
 | GET | `/api/v1/actors` |
 | GET | `/api/v1/workflow.md?lang=zh\|en`（协作工作流文档，`text/markdown`） |
 | GET | `/api/v1/search?q=&project=&limit=` |
 | GET | `/api/v1/stats?days=&tz=&project=`（项目统计）；`/api/v1/stats?milestone=<id>&tz=`（某个 milestone 的计数与燃尽） |
 | GET | `/api/v1/query?q=<BQL>&limit=&offset=` |
 | GET / POST | `/api/v1/filters`；GET / PATCH / DELETE `/api/v1/filters/:id`；GET `/api/v1/filters/:id/run` |
-| GET / POST | `/api/v1/export`、`/api/v1/import?mode=merge\|replace`（admin；只含本组织） |
-| GET / POST | `/api/v1/projects` |
+| GET / POST | GET `/api/v1/export`、POST `/api/v1/import?mode=merge\|replace&dry_run=1`（admin；只含本组织；`dry_run` 只预演不写） |
+| GET / POST | `/api/v1/projects`（GET 带 `archived=1` 含已归档） |
 | GET / PATCH | `/api/v1/projects/:key` |
 | GET / POST | `/api/v1/projects/:key/tasks`（GET 可带 `milestone=<id\|名称\|active\|backlog>`） |
 | GET / POST | `/api/v1/projects/:key/milestones`；GET / PATCH / DELETE `/api/v1/milestones/:id`（GET 带 `changes` 范围变更）；POST `/api/v1/milestones/:id/activate\|pause\|reopen\|release`（release：`{notes}`；发布即验收，有没做完的 → 409 `unfinished`） |
 | POST | `/api/v1/projects/:key/tasks/milestone`（`{ids, milestone, comment}` 批量设置归属；key 需 `write`，milestone 本身的增删改要 `manage`） |
 | GET / PATCH | `/api/v1/tasks/:id` |
 | POST / DELETE | `/api/v1/tasks/:id/links`、`/api/v1/tasks/:id/links/:type/:to`（`replaces` / `depends_on`） |
-| POST | `/api/v1/tasks/:id/transition`（`to comment commits[] tests{command,passed,summary}`；署名 = 登录用户；执行方自验收需通过的测试 → 409 `self_verify_requires_tests`） |
+| POST | `/api/v1/tasks/:id/transition`（`to comment commits[] tests{command,passed,summary} feedback{content,kind}`；署名 = 登录用户；`feedback` 与迁移同一事务写入，迁移失败不落库，`comment` 留空时备注为 `see <feedback id>`；执行方自验收需通过的测试 → 409 `self_verify_requires_tests`） |
 | GET / POST | `/api/v1/tasks/:id/feedback` |
 | PATCH | `/api/v1/tasks/:id/feedback/:seq`（修订） |
 
@@ -193,6 +195,7 @@ rebar3 ct             # REST + MCP 端到端（真实 cowboy）
 rebar3 check          # xref + dialyzer + eunit + ct
 cd web && pnpm test   # vitest
 cd web && pnpm lint   # eslint（typescript-eslint + react-hooks + react-refresh）
+cd web && pnpm typecheck   # tsc -b（TypeScript 7）
 ```
 
 ## 设计文档

@@ -12,6 +12,7 @@ mcp_test_() ->
         {"task tools", fun task_tools/0},
         {"transition & feedback tools", fun transition_and_feedback/0},
         {"error texts", fun error_texts/0},
+        {"bql doc lists every ~ field", fun bql_doc_match_fields/0},
         {"resources & prompt", fun resources_and_prompt/0},
         {"query & filters", fun query_and_filters/0},
         {"epics", fun epics/0},
@@ -150,7 +151,33 @@ transition_and_feedback() ->
     {ok, T4b} = call(<<"create_task">>, #{<<"project_key">> => <<"TF">>, <<"title">> => <<"obsolete">>, <<"actor">> => <<"coxswain">>}),
     {ok, T4c} = call(<<"transition_task">>, #{<<"task_id">> => maps:get(<<"id">>, T4b), <<"to">> => <<"CANCELLED">>, <<"actor">> => <<"coxswain">>, <<"comment">> => <<"no longer needed">>}),
     ?assertEqual(<<"CANCELLED">>, maps:get(<<"status">>, T4c)),
-    {ok, #{<<"tasks">> := [#{<<"status">> := <<"CANCELLED">>}]}} = call(<<"query_tasks">>, #{<<"bql">> => <<"project = TF AND status = CANCELLED">>}).
+    {ok, #{<<"tasks">> := [#{<<"status">> := <<"CANCELLED">>}]}} = call(<<"query_tasks">>, #{<<"bql">> => <<"project = TF AND status = CANCELLED">>}),
+    %% 迁移附带反馈：一次调用、同一事务；迁移被拒时反馈不落库
+    {ok, #{<<"id">> := Rid}} = call(<<"create_task">>, #{<<"project_key">> => <<"TF">>, <<"title">> => <<"rethink">>}),
+    Fb = #{<<"content">> => <<"requirement contradicts BOS-1">>, <<"kind">> => <<"review">>},
+    {error, Ebad} = call(<<"transition_task">>, #{<<"task_id">> => Rid, <<"to">> => <<"DONE">>, <<"feedback">> => Fb}),
+    ?assertMatch(<<"cannot move task from NEW to DONE", _/binary>>, Ebad),
+    {ok, #{<<"feedback">> := []}} = call(<<"list_feedback">>, #{<<"task_id">> => Rid}),
+    {ok, Rej} = call(<<"transition_task">>, #{<<"task_id">> => Rid, <<"to">> => <<"REJECTED">>, <<"actor">> => <<"keel/x">>, <<"feedback">> => Fb}),
+    ?assertMatch(#{<<"status">> := <<"REJECTED">>,
+                   <<"feedback">> := [#{<<"kind">> := <<"review">>, <<"author">> := <<"keel/x">>}]}, Rej),
+    ?assertMatch(#{<<"comment">> := <<"see ", _/binary>>}, hd(maps:get(<<"history">>, Rej))),
+    {error, Ekind} = call(<<"transition_task">>, #{<<"task_id">> => Rid, <<"to">> => <<"NEW">>, <<"feedback">> => #{<<"content">> => <<"x">>, <<"kind">> => <<"rant">>}}),
+    ?assertMatch(<<"invalid feedback: feedback.kind", _/binary>>, Ekind).
+
+%% bosun://bql 的 `~' 字段表与 bosun_bql 实际支持的一致
+bql_doc_match_fields() ->
+    Doc = bosun_mcp_query_tools:bql_doc(),
+    [Line] = [L || L <- binary:split(Doc, <<"\n">>, [global]), binary:match(L, <<"- `~` is">>) =/= nomatch],
+    lists:foreach(fun(F) ->
+        {ok, _} = bosun_bql:parse(<<F/binary, " ~ x">>),
+        ?assertNotEqual(nomatch, binary:match(Line, F))
+    end, [<<"title">>, <<"description">>, <<"id">>, <<"labels">>, <<"created_by">>, <<"assignee">>, <<"text">>, <<"feedback">>]),
+    %% 不支持 `~' 的字段确实会被拒，文档也没列
+    lists:foreach(fun(F) ->
+        ?assertMatch({error, _}, bosun_bql:parse(<<F/binary, " ~ x">>)),
+        ?assertEqual(nomatch, binary:match(Line, <<F/binary, ",">>))
+    end, [<<"status">>, <<"priority">>, <<"epic">>, <<"milestone">>]).
 
 error_texts() ->
     ?assertEqual(<<"cannot move task from VERIFIED to DONE; allowed next statuses: IN_PROGRESS">>,

@@ -5,6 +5,7 @@ import { Check, CircleCheck, CircleHelp, CircleX, Copy, FlaskConical, GitCommitV
 import type { HistoryEntry, Status, Task } from '@/api/types';
 import RelativeTime from '@/components/RelativeTime';
 import { openQuestionOf } from '@/features/feedback/kinds';
+import { isBlocking } from '@/features/links/linkTypes';
 import Section from '@/components/Section';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -114,7 +115,7 @@ export const StatusStepper = ({ task }: { task: Task }) => {
  */
 export const AttentionBanners = ({ task, onAnswer }: { task: Task; onAnswer: (feedbackId: string) => void }) => {
   const blockers = task.blocked
-    ? task.links.filter((l) => l.type === 'depends_on' && l.direction === 'out' && l.status !== 'DONE' && l.status !== 'VERIFIED')
+    ? task.links.filter(isBlocking)
     : [];
   const question = task.open_question ? openQuestionOf(task.feedback) : undefined;
   if (!blockers.length && !question) return null;
@@ -136,7 +137,9 @@ export const AttentionBanners = ({ task, onAnswer }: { task: Task; onAnswer: (fe
                     {l.status && <StatusIcon status={l.status} className="size-3.5 shrink-0" />}
                     <span className="font-mono text-xs">{l.task}</span>
                     <span className="min-w-0 flex-1 truncate">{l.title}</span>
-                    {l.status && <span className="text-xs text-muted-foreground">{STATUS_LABEL[l.status]}</span>}
+                    {l.replaced_by?.length
+                      ? <span className="text-xs text-muted-foreground">已由 {l.replaced_by.join('、')} 替代</span>
+                      : l.status && <span className="text-xs text-muted-foreground">{STATUS_LABEL[l.status]}</span>}
                   </RouterLink>
                 </li>
               ))}

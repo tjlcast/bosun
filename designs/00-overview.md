@@ -7,13 +7,14 @@
 
 | 要做 | 不做（本期） |
 |---|---|
-| 多项目管理（创建 / 查询） | 项目级权限、SSO（组织 / 用户 / 登录 / API key 见 13） |
-| 项目内任务：带项目前缀的自增 ID、创建 / 查询 / 编辑 | 任务依赖、子任务、看板拖拽、甘特图 |
+| 多项目管理（创建 / 查询） | 项目级权限、SSO（组织 / 用户 / 登录 / API key 见 13；key 可限定项目白名单） |
+| 项目内任务：带项目前缀的自增 ID、创建 / 查询 / 编辑 | 甘特图 |
 | 任务状态机 `NEW → IN_PROGRESS → DONE → VERIFIED`（+ `REJECTED` / `CANCELLED`） | 自定义工作流 |
-| 任务 Feedback（追加 / 修订 / 查看） | 通知、邮件、Webhook |
+| 任务 Feedback（追加 / 修订 / 查看） | 通知、Webhook（邮件只用于注册验证码） |
 | 所有上述能力通过 MCP 暴露给 Agent | A2A、AG-UI 聊天面板（预留扩展点） |
 | Milkdown 编辑器 + GFM 渲染 + Mermaid | 附件上传、图片托管 |
 | 全文检索（bitcask BM25）、BQL 查询与保存的筛选器、整库导出导入 | |
+| 后补：Epic 与任务关联（依赖 / 替代，12）、看板拖拽（07）、组织与认证（13）、Milestone（14） | |
 
 ## 2. 功能拆分
 
@@ -44,14 +45,14 @@
 |---|---|---|
 | 运行时 | Erlang/OTP 28（`minimum_otp_vsn` 27） | 与 beamai 一致；直接用 stdlib `json` |
 | 构建 | rebar3 umbrella | 与 beamai_extra 同构 |
-| HTTP | cowboy 2.12 | beamai_mcp 的 cowboy 适配器可直接复用 |
-| MCP | `beamai_mcp`（beamai_extra） | 已实现 Streamable HTTP + session registry，只需注册 tool |
+| HTTP | cowboy 2.22 | beamai_mcp 的 cowboy 适配器可直接复用 |
+| MCP | `beamai_mcp`（beamai_extra） | 已实现 Streamable HTTP + session registry，只需注册 tool；显式用 legacy 协议（有会话，见 05） |
 | 存储 | **Mnesia**（`disc_copies`） | 零外部依赖、事务、二级索引；单人规模绰绰有余 |
 | 检索 | bitcask（BM25 + jieba，C++ NIF） | 纯索引，可随时从 Mnesia 重建 |
 | JSON | OTP `json` | 与依赖库口径一致 |
 | ID | 项目 Key + 项目内自增序号 | 见 02 |
 
-依赖引入方式（`rebar.config`）：git_subdir 指向 beamai / beamai_extra，git 指向 bitcask；本地开发用 `_checkouts/` 软链（进 `.gitignore`）。
+依赖引入方式（`rebar.config`）：git_subdir 指向 beamai / beamai_extra（`branch main`）与 bitcask（tag，取 `apps/bitcask`）；本地开发用 `_checkouts/` 软链（进 `.gitignore`）。
 
 > 为什么不选 SQLite：需要 NIF 依赖，换来的 SQL 查询能力本期用不上。
 > 为什么不选纯文件：Feedback 追加与 ID 分配需要原子性，自己写锁不如用 Mnesia 事务。
@@ -61,13 +62,13 @@
 
 | 组件 | 选择 |
 |---|---|
-| 框架 | React 19 + TypeScript + Vite 7 |
+| 框架 | React 19 + TypeScript 7 + Vite 8 |
 | UI | shadcn/ui + Tailwind CSS + `lucide-react` |
-| 路由 | react-router 7（data router） |
+| 路由 | react-router 8（data router，页面按路由懒加载） |
 | 数据 | SWR + axios |
-| 通知 | notistack |
+| 通知 | sonner |
 | Markdown | Milkdown 7（Crepe）+ react-markdown + mermaid（见 06） |
-| 包管理 | pnpm |
+| 包管理 | pnpm 10；构建 / 开发要 Node 26+（`engines`，Docker 用 `node:26-trixie-slim`） |
 
 aurora 作为**参考实现**（主题、侧边栏骨架、SWR hook 组织方式），不直接依赖其 workspace 包。
 
@@ -77,12 +78,18 @@ aurora 作为**参考实现**（主题、侧边栏骨架、SWR hook 组织方式
 bosun/
 ├── rebar.config                 # umbrella；prod profile 出带 ERTS 的 tar
 ├── config/                      # sys.config / vm.args / prod.vm.args / release.env.example
-├── scripts/                     # dev-run / dev-stop / export / import / build-release
+├── scripts/                     # dev-run / dev-stop / build-release / docker-up / export / import / sync-docs（compile pre_hook）
 ├── apps/
-│   ├── bosun_core/              # 领域层：store · id · json · project · task · task_status · feedback · search · bql · filter · backup
-│   ├── bosun_mcp/               # MCP tools / resources / prompts（纯函数，调用 bosun_core）
-│   └── bosun_web/               # cowboy REST + /mcp + 静态 SPA（priv/static 是 pnpm build 输出）
+│   ├── bosun_core/              # 领域层：store · id · json · util · project · task · task_status · feedback · link · milestone · actor
+│   │                            #   · search · bql · filter · backup · stats · workflow · org · user · session · api_key
+│   │                            #   · password · email_code · mailer · scope · rate_limit
+│   ├── bosun_mcp/               # MCP tools / resources / prompts（按领域分 *_tools 模块）+ bosun_identity（会话身份）
+│   └── bosun_web/               # cowboy REST + /mcp + 静态 SPA（priv/static 是 pnpm build 输出）；认证中间件 bosun_web_auth、限流 bosun_web_limits
 ├── web/                         # Vite + React 前端
+├── docs/                        # FEATURES · BQL · AGENT-WORKFLOW（中 / 英，编译时拷进 bosun_core/priv/workflow）· screenshots
+├── deploy/                      # systemd（bosun.service / bosun.env）· freebsd/bosun（rc.d）
+├── Dockerfile · docker-compose.yml
+├── tasks/                       # 每轮任务记录（TASK.md 链接过去）
 └── designs/                     # 本目录
 ```
 
@@ -99,7 +106,7 @@ bosun/
           │                     bosun_mcp_*_tools (handler fun)
           └──────────┬───────────────────┘
                      ▼
-   bosun_project / bosun_task / bosun_task_status / bosun_feedback / bosun_bql / bosun_filter / bosun_backup
+   bosun_project / bosun_task / bosun_task_status / bosun_feedback / bosun_link / bosun_milestone / bosun_bql / bosun_filter / bosun_backup / bosun_stats
                      │  {ok, Map} | {error, Reason}
                      ▼
         bosun_store (Mnesia 事务)     bosun_search (bitcask 索引，写后异步)
@@ -120,7 +127,7 @@ bosun/
 
 ## 7. 配置
 
-`config/sys.config` 给缺省值；环境变量优先：`BOSUN_HTTP_IP`、`BOSUN_HTTP_PORT`、`BOSUN_DATA_DIR`（mnesia 在 `<dir>/mnesia`，索引在 `<dir>/search`）。mnesia 在 release 里只 `load` 不 `start`，由 `bosun_store:init/0` 定好目录后拉起。
+`config/sys.config` 给缺省值；环境变量优先：`BOSUN_HTTP_IP`（缺省 127.0.0.1）、`BOSUN_HTTP_PORT`（缺省 5000）、`BOSUN_DATA_DIR`（缺省 `data`；mnesia 在 `<dir>/mnesia`，索引在 `<dir>/search`）、`BOSUN_SMTP_*`、`BOSUN_COOKIE_SECURE`、`BOSUN_TRUST_PROXY`（见 13 与 README）。只在 sys.config 里的：`rate_limits`（13 §4.4）、`search_merge_interval` / `search_merge_min_dead_bytes`（08）、`static_dir`。mnesia 在 release 里只 `load` 不 `start`，由 `bosun_store:init/0` 定好目录后拉起。
 
 ## 8. 运行方式
 
@@ -128,8 +135,9 @@ bosun/
 scripts/dev-run.sh                # 开发（非交互）；scripts/dev-stop.sh 停
 rebar3 shell                      # 交互式
 scripts/build-release.sh          # 前端 + rebar3 as prod tar
-cd web && pnpm dev                # 5173，代理 /api /mcp → 4000
-claude mcp add --transport http bosun http://127.0.0.1:4000/mcp
+scripts/docker-up.sh              # Docker Compose（镜像 bosun:<vsn>）
+cd web && pnpm dev                # 5173，代理 /api /mcp → 5000
+claude mcp add --transport http bosun http://127.0.0.1:5000/mcp --header "Authorization: Bearer ${BOSUN_API_KEY}"
 ```
 
 ## 9. 测试策略
@@ -144,4 +152,4 @@ claude mcp add --transport http bosun http://127.0.0.1:4000/mcp
 ## 10. 后续扩展点
 
 - **AG-UI 聊天面板**：`beamai_agui` 已提供 `/agui/*` 路由与 session；把 `bosun_mcp` 的工具经 `beamai_mcp_adapter` 转成 agent tool 即可。
-- **项目级权限 / SSO**：现在组织内人人可见所有项目；要细分时在 `bosun_scope` 上加项目级判断。
+- **项目级权限 / SSO**：现在组织内的用户人人可见所有项目（只有 API key 能限定项目白名单，`bosun_scope:project_allowed/1`）；要给用户细分时在 `bosun_scope` 上加项目级判断。

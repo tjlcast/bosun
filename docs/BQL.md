@@ -13,7 +13,7 @@ ORDER BY priority DESC, updated DESC
 
 | 入口 | 说明 |
 |---|---|
-| Web `/query` 页 | 输入框 + 示例 chip + 字段速查；可保存为筛选器，侧栏一键打开 |
+| Web `/query` 页 | CodeMirror 编辑器（高亮 + 按上下文补全字段与取值）、示例 / 最近运行、字段速查、结果概览、导出 CSV；可保存为筛选器，侧栏一键打开 |
 | REST | `GET /api/v1/query?q=<BQL>&limit=&offset=` |
 | MCP | `query_tasks(bql, limit?, offset?)`；速查资源 `bosun://bql` |
 
@@ -53,12 +53,12 @@ op     := = | != | ~ | !~ | > | >= | < | <=
 | `blocked` | `= !=` | `true` = 有未完成的 `depends_on` 依赖；也接受 `yes` / `no` |
 | `depends_on` `blocks` | `= != IN NOT IN IS EMPTY` | 依赖出 / 入链的对端 id（`depends_on = BOS-12`；`blocks = BOS-12` 找谁依赖它） |
 | `replaces` `replaced_by` | `= != IN NOT IN IS EMPTY` | 替代出 / 入链的对端 id |
-| `title` | `= != ~ !~` | 子串匹配，不分大小写 |
+| `title` | `= != ~ !~` | `=` / `!=` 比整个标题，`~` / `!~` 是子串匹配；都不分大小写 |
 | `description` | `~ !~ IS EMPTY` | 子串匹配 |
 | `text` | `~ !~` | BM25 全文：标题 / 正文 / 标签 / 反馈 |
 | `feedback` | `~ !~ IS EMPTY` | BM25 只搜反馈正文；`IS EMPTY` = 没有反馈 |
 | `created` `updated` | `> >= < <=` | 日期，见下 |
-| `question`（`open_question`） | `= !=` | `true` = 最新一条有效反馈是未回答的 `question` |
+| `question`（`open_question`） | `= !=` | `true` = 最新一条有效反馈是未回答的 `question`；也接受 `yes` / `open` / `no` |
 | `feedback_count` | `= != > >= < <=` | 有效反馈条数（被修订作废的旧版本不算），与任务列表 / 详情里显示的 `feedback_count` 同口径 |
 | `milestone`（`fixversion`） | `= != IN NOT IN IS EMPTY` | 所属 milestone：写名称（`"0.1.4"`）或 id（`BOS-M3`），不分大小写；`milestone = active` = 任务所在项目当前进行中的那个；`IS EMPTY` = 待规划。名称按任务所在项目解析，跨项目时匹配各项目里同名的 |
 | `milestone_status` | `= != IN NOT IN` | 所属 milestone 的状态：`planning` `active` `released`；没排期的任务对 `=` 都不匹配 |
@@ -86,7 +86,7 @@ op     := = | != | ~ | !~ | > | >= | < | <=
 | `2026-09-01` | 当天 00:00:00 |
 | `2026-09-01T10:00`、`2026-09-01T10:00:30` | 具体时刻（`t` 小写也行） |
 | `now` | 当前时刻 |
-| `-7d` `-2w` `-12h` `-30m` | 相对现在往前（分 / 时 / 天 / 周） |
+| `-7d` `-2w` `-12h` `-30m` | 相对现在往前（分 / 时 / 天 / 周）；不写 `-`（`7d`）也是往前 |
 
 日期按 UTC 解释。`updated >= -7d` 即「最近七天有动静」。
 
@@ -94,7 +94,7 @@ op     := = | != | ~ | !~ | > | >= | < | <=
 
 - 没写 `ORDER BY` 时：查询里**有全文条件**（`text` / `feedback`）→ 按相关度分数降序；否则 `updated DESC`。
 - `ORDER BY` 后跟一个或多个字段，缺省 `ASC`；`status` / `priority` 按自然顺序排，`id` / `project` 按（项目, 序号）排，其余字符串不分大小写。并列时回落到 `updated DESC`。
-- 分页：`limit`（缺省 100，上限 500）与 `offset`。返回 `{tasks: [任务摘要], total: 匹配总数, order: 实际排序}`，`total` 不受分页影响。
+- 分页：`limit`（缺省 100，上限 500）与 `offset`。返回 `{tasks: [任务摘要], total: 匹配总数, facets: {by_status, by_priority, by_project}, order: 实际排序}`；`total` 与 `facets`（整个结果集按状态 / 优先级 / 项目的计数，查询页的结果概览用）都不受分页影响。
 
 ## 示例
 
@@ -109,8 +109,8 @@ text ~ "BQL" AND text ~ "筛选"
 feedback ~ "超时"
 created_by = "coxswain/main" AND question = true
 assignee IS EMPTY AND status = NEW          -- 没人领的新单
-kind = epic AND status != DONE              -- 未验收完的 Epic
-epic = BOS-13 AND status != DONE            -- BOS-13 里没验收的步骤
+kind = epic AND status NOT IN (DONE, VERIFIED, CANCELLED)   -- 还没做完的 Epic
+epic = BOS-13 AND status = DONE             -- BOS-13 里做完、等验收的步骤
 blocked = true                              -- 被依赖卡住的
 depends_on = BOS-12                         -- 依赖 BOS-12 的（它没做完这些就不能动）
 replaces = BOS-3                            -- 接手 BOS-3 的
@@ -122,7 +122,7 @@ ORDER BY priority DESC, updated DESC
 
 查询可以存起来复用（存之前先做语法校验）：
 
-- MCP：`save_filter(name, bql, filter_id?)`（带 `filter_id` 即更新）、`list_filters`、`delete_filter`；跑的时候把 `query` 传给 `query_tasks`。
+- MCP：`save_filter(name, bql, filter_id?)`（带 `filter_id` 即更新）、`list_filters`、`delete_filter(filter_id)`；跑的时候把筛选器的 `query` 字段作为 `bql` 传给 `query_tasks`。
 - REST：`GET / POST /api/v1/filters`、`GET / PATCH / DELETE /api/v1/filters/:id`、`GET /api/v1/filters/:id/run`。
 - Web：`/query` 页保存 / 重命名 / 删除，左侧栏「筛选器」一键打开。
 

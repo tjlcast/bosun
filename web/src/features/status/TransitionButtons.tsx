@@ -5,6 +5,7 @@ import type { Status, Task } from '@/api/types';
 import { useApiError } from '@/components/useApiError';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { blockerIds } from '@/features/links/linkTypes';
 import { STATUS_LABEL, isForward, nextStatuses, transitionLabel } from '@/features/tasks/status';
 import TransitionPanel from './TransitionPanel';
 import CompletePanel from './CompletePanel';
@@ -44,7 +45,7 @@ const TransitionButtons = ({ task, onChanged }: Props) => {
           const forward = isForward(from, to);
           const destructive = to === 'REJECTED';
           const blockedStart = to === 'IN_PROGRESS' && from === 'NEW' && task.blocked;
-          const blockers = task.links.filter((l) => l.type === 'depends_on' && l.direction === 'out' && l.status !== 'DONE' && l.status !== 'VERIFIED').map((l) => l.task);
+          const blockers = blockerIds(task.links);
           const button = (
             <Button
               key={to}

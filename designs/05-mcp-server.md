@@ -6,9 +6,13 @@
 
 `bosun_web_router` 把 `bosun_mcp:cowboy_config()`（tools / resources / prompts / server_info）挂到 `{"/mcp", beamai_mcp_cowboy_handler, Config}`；只开 Streamable HTTP。
 
+`cowboy_config/0` 显式设 `protocol_mode => legacy`：beamai_mcp 2.2.0 起缺省是 2026-07-28 modern 协议（无 initialize、无会话，每个请求带 `MCP-Protocol-Version` 等头），而下面「身份来自会话」与 key 吊销检查都挂在 `mcp-session-id` 上，所以沿用 initialize + 会话的写法。
+
 ```bash
-claude mcp add --transport http bosun http://127.0.0.1:4000/mcp
+claude mcp add --transport http bosun http://127.0.0.1:5000/mcp --header "Authorization: Bearer ${BOSUN_API_KEY}"
 ```
+
+`/mcp` 只认 API key（13 §4.3）：没有 key 401；工具调用前按 key 的 scope 授权（表里括号标的是 milestone 一组；其余：`identify` `whoami` 不限，读工具 `read`，任务协作 `create_task` `update_task` `transition_task` `link_tasks` `unlink_tasks` `add_feedback` `update_feedback` 要 `write`，`create_project` `update_project` `save_filter` `delete_filter` 要 `manage`；资源与提示按 `read`），见 `bosun_mcp:authorize_tool/2`。REST 的 Bearer key 用同一语义（读接口要 `read`，13 §4.1）。`transition_task` 可带 `feedback {content, kind}`，与迁移同一事务写入（03 §4）。
 
 ## 2. 工具目录（28）
 
@@ -28,7 +32,7 @@ claude mcp add --transport http bosun http://127.0.0.1:4000/mcp
 ## 3. 约定
 
 - 成功返回 JSON 文本；失败 `{error, Binary}` → `isError: true`，文本面向 Agent，告诉它下一步怎么做（`bosun_mcp:error_to_text/1`）。
-- 身份来自会话：会话开始调一次 `identify`（11），之后的写操作都记在这个名字下；没 identify 会得到 `agent-1a2b3c` 这种自动名。`actor` / `author` 参数只用于单次调用覆盖，正常不需要。
+- 身份来自会话：会话开始调一次 `identify`（11），之后的写操作都记在这个名字下；没 identify 会得到 `agent-1a2b3c` 这种自动名。工具 schema 不声明 `actor` / `author`（0.1.6 起删掉）；客户端照传时，绑定了 API key 的会话（`/mcp` 上的全部会话）会被拒 `forbidden_actor_override`，这两个参数只在系统作用域（纯领域测试 / shell）里生效（13 §4.3）。
 - 工具描述用英文。
 
 ## 4. 测试

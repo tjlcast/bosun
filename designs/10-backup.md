@@ -24,4 +24,4 @@
 
 ## 入口
 
-`GET /api/v1/export` · `POST /api/v1/import?mode=` · `scripts/export.sh` / `import.sh`（release 里在 `bin/`）· 前端 `/data`。
+`GET /api/v1/export` · `POST /api/v1/import?mode=merge|replace[&dry_run=true]`（`dry_run` 只预演、返回将新增 / 覆盖 / 跳过 / 删除的计数，不写库；`/data` 页导入前先调它）· `scripts/export.sh` / `import.sh`（release 里在 `bin/`）· 前端 `/data`。

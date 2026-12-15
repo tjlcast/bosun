@@ -9,7 +9,7 @@
 - [x] 三个 app：`bosun_core` / `bosun_mcp` / `bosun_web`
 
 ## 1. 领域层 `bosun_core`
-- [x] `bosun_store`：Mnesia schema、五张表、按字段名迁移、`transaction/1`、`reset_tables/0`、`next_id/1`、`data_dir/0` (T)
+- [x] `bosun_store`：Mnesia schema、五张表（当时；现另有 link / actor / milestone / org / user / session / api_key / email_code 等）、按字段名迁移、`transaction/1`、`reset_tables/0`、`next_id/1`、`data_dir/0` (T)
 - [x] `bosun_id`、`bosun_json`、`bosun_util`
 - [x] `bosun_project`（01） (T)
 - [x] `bosun_task`（02）：`KEY-N` 事务内分配、列表 `q` 走索引、`search/2` 按任务聚合 (T)
@@ -20,7 +20,7 @@
 - [x] `bosun_backup`（10） (T)
 
 ## 2. MCP `bosun_mcp`（05）
-- [x] 17 个工具、3 个资源、`work_on_task` 提示；错误文本面向 Agent (T)
+- [x] 17 个工具、3 个资源、`work_on_task` 提示；错误文本面向 Agent (T)（当时 17 个；之后身份 / 关联 / milestone 陆续加入，现 28 个，见 designs/05）
 
 ## 3. REST `bosun_web`
 - [x] 全部端点、`/mcp`、静态 SPA 回退（`code:priv_dir`）、环境变量覆盖 IP / 端口 (T)
@@ -77,18 +77,19 @@
 - [x] [bitcask 12.0.1 → 13.1.1](tasks/2026-11-24-bitcask-13-upgrade.md)：依赖改按 `git_subdir` 取 `apps/bitcask`（13.1.1 起干净环境才编得出 NIF）；代码不用改，既有索引直接可用
 - [x] [bitcask 13.1.1 → 13.1.2](tasks/2026-11-25-bitcask-13.1.2-upgrade.md)：PATCH，上游只升了内嵌的 libbitcask（库源码无变化）；代码不用改
 - [x] [bitcask 13.1.2 → 13.2.0](tasks/2026-11-25-bitcask-13.2.0-upgrade.md)：上游只改图层（布局 2），bosun 只用检索，代码不用改；这次也用 docker build 验了 git_subdir 干净拉取
+- [x] [依赖全部升到最新（0.1.6）](tasks/2026-12-14-deps-upgrade-0.1.6.md)：bitcask 13.2.0 → 16.1.0、cowboy 2.22（ranch 2）、gun 2.9、beamai v3.2.1 / beamai_extra v3.0.0（MCP 显式 legacy 协议）、前端 vite 8 / vitest 5 / react-router 8 / mermaid 12 / TypeScript 7；页面按路由懒加载；Node 升到 26（Docker 构建镜像、`engines`）；全量核对文档与代码
 - [x] [审查：缺陷修复与优化](tasks/2026-11-19-audit-fixes.md)：key 轮换越权、导入跨组织写、序号回退覆盖、BQL 500、Epic 级联、前端提示全哑等；没动的建议也列在里面
 
 ## 9. 前端 UI 优化（2026-11-25）
 - [x] [项目看板 + 拖拽 + 外壳样式](tasks/2026-11-25-ui-kanban-refresh.md)：参照 shadcnuikit dashboard；dnd-kit 拖拽（触屏 / 键盘）、拖到完成 / 拒绝等弹证据 / 说明面板、列折叠、看板 / 列表切换、列表列显隐与分页、项目列表页 / 详情页统计卡片与动态图（新接口 `/api/v1/stats`）、任务详情页 / BQL 查询页 / 账户页 / 组织页 / 数据导入导出页 / 登录注册页改版、侧栏与筛选条改版
 - [x] [表单标签与输入框间距、焦点框压标签](tasks/2026-11-25-form-field-spacing.md)：统一 FormField、短表单面板变窄、新建项目先名称后 Key + 编号预览、新建任务「取消」按钮样式
 
-## 10. Milestone（2026-11-25，设计 14，已审定，M1～M4 完成）
+## 10. Milestone（2026-11-25，设计 14，已审定，M1～M4 完成，随 0.1.4 发布）
 - [x] [设计稿](designs/14-milestone.md)：每项目一个进行中的 milestone、看板按 milestone、发布（未完成结转 + 快照 + 发布说明）、燃尽；与 Epic 正交；审定时改为 Epic 可进 milestone（没做完的步骤跟随）、归属变更留痕（milestone_log）
-- [x] M1 后端模型（表 / 规则 / REST / BQL / 备份 v3）：`bosun_milestone`、`bosun_web_milestones_h`；eunit `bosun_milestone_tests` 12 例 + ct `milestones`；`rebar3 check` 全绿（未提交）
-- [x] M2 前端主线：项目页 milestone 切换器（?m=，看板缺省进行中 / 没有则待规划，列表另有全部）+ 概况卡片 / 待规划提示、管理页 `/projects/:key/milestones`（卡片、开始 / 暂停 / 重新打开 / 删除、范围变更面板）、任务详情 Milestone 行 + 动态流里的归属变更、新建任务的 Milestone 属性（缺省当前看的）、看板卡片 / 列表行的 Milestone 子菜单、列表 Milestone 列与勾选批量、移出时写原因、侧栏显示进行中的 milestone、BQL 补全；后端补 project.active_milestone、批量带 comment、系统说明改中文；前端 65 例（新增 milestones.test.ts）、`rebar3 check` 全绿（未提交）
-- [x] M3 发布与统计：`bosun_stats:milestone/2` + `/api/v1/stats?milestone=`（计数与按 milestone_log 回放的燃尽，已发布按发布前一刻收尾）；概况卡片右侧燃尽图、统计卡片跟随 milestone；发布面板（交付 / 待验收 / 没做完的去向含新建、按 Epic 分组的发布说明草稿可改）；已发布的显示发布记录与发布说明；summary 加 carried_to_name；顺手修同毫秒状态历史排序（后端燃尽与前端进度卡片）；eunit 80 + ct 8、前端 68 例全绿（未提交）
-- [x] M4 MCP 与文档：新增 `bosun_mcp_milestone_tools`（list / get / create / update / transition / assign，权限 read / manage / write），list_tasks / create_task / update_task 加 milestone（update 另有 milestone_comment），milestone 相关错误文案给 Agent 下一步建议，work_on_task 提示带「在不在当前发布里」，bosun://bql 补字段；docs/AGENT-WORKFLOW（中 / 英）加 4d 节，docs/BQL.md、README（功能 / 工具 28 / REST）、designs/05 / 09 / 10 / 14 更新；MCP eunit 14 例（新增 milestones），ct 工具数改 28，范围变更顺序断言改为不依赖同毫秒先后；`rebar3 check` 全绿（eunit 81 + ct 8），前端 68 例（未提交）
+- [x] M1 后端模型（表 / 规则 / REST / BQL / 备份 v3）：`bosun_milestone`、`bosun_web_milestones_h`；eunit `bosun_milestone_tests` 12 例 + ct `milestones`；`rebar3 check` 全绿（随 0.1.4 提交）
+- [x] M2 前端主线：项目页 milestone 切换器（?m=，看板缺省进行中 / 没有则待规划，列表另有全部）+ 概况卡片 / 待规划提示、管理页 `/projects/:key/milestones`（卡片、开始 / 暂停 / 重新打开 / 删除、范围变更面板）、任务详情 Milestone 行 + 动态流里的归属变更、新建任务的 Milestone 属性（缺省当前看的）、看板卡片 / 列表行的 Milestone 子菜单、列表 Milestone 列与勾选批量、移出时写原因、侧栏显示进行中的 milestone、BQL 补全；后端补 project.active_milestone、批量带 comment、系统说明改中文；前端 65 例（新增 milestones.test.ts）、`rebar3 check` 全绿（随 0.1.4 提交）
+- [x] M3 发布与统计：`bosun_stats:milestone/2` + `/api/v1/stats?milestone=`（计数与按 milestone_log 回放的燃尽，已发布按发布前一刻收尾）；概况卡片右侧燃尽图、统计卡片跟随 milestone；发布面板（交付 / 待验收 / 没做完的去向含新建、按 Epic 分组的发布说明草稿可改）；已发布的显示发布记录与发布说明；summary 加 carried_to_name；顺手修同毫秒状态历史排序（后端燃尽与前端进度卡片）；eunit 80 + ct 8、前端 68 例全绿（随 0.1.4 提交；summary 的结转字段后来随「发布 = 验收」去掉）
+- [x] M4 MCP 与文档：新增 `bosun_mcp_milestone_tools`（list / get / create / update / transition / assign，权限 read / manage / write），list_tasks / create_task / update_task 加 milestone（update 另有 milestone_comment），milestone 相关错误文案给 Agent 下一步建议，work_on_task 提示带「在不在当前发布里」，bosun://bql 补字段；docs/AGENT-WORKFLOW（中 / 英）加 4d 节，docs/BQL.md、README（功能 / 工具 28 / REST）、designs/05 / 09 / 10 / 14 更新；MCP eunit 14 例（新增 milestones），ct 工具数改 28，范围变更顺序断言改为不依赖同毫秒先后；`rebar3 check` 全绿（eunit 81 + ct 8），前端 68 例（随 0.1.4 提交）
 
 ## 11. 文档与发布材料（2026-11-25，Bosun milestone 0.1.4 / BOS-67）
 - [x] BOS-68 更新所有文档：README（概览 + 截图 + 功能概览 + REST / 工具清单）、designs/00 / 02 / 07 / 14 与实现对齐（07 重写页面 / 路由 / 看板规则）
@@ -97,6 +98,6 @@
 - [x] BOS-71 README 功能截图：docs/screenshots/（9 张，演示数据 Acme，含深色）
 - [x] 界面调整（用户提出）：看板只在选中某个 milestone 时提供，全部任务 / 待规划只有列表；侧栏 milestone 改为项目下的独立子项（缩进 + 进度条 + 百分比）
 
-## 12. 0.1.4 之后
-- [x] 发布 = 验收（用户 2026-11-25 定，设计 14 D8）：milestone 里有新建 / 进行中的任务（含 Epic）时拒绝发布（409 `unfinished` / MCP 文案），发布面板列出并可一键移出；发布时已完成的全部置为已验收（历史「随 <名称> 发布验收」），不再自动结转；summary 改为 delivered / verified_on_release / epics / notes；MCP `transition_milestone` 去掉 carry_over；文档、CHANGELOG（未发布段）、发布面板截图同步（未提交）
-- [x] milestone 切换器不会被撑长（用户提出）：「待规划 / 全部任务」固定在列表上方、「新建 / 管理」固定在底部，只有中间的 milestone 列表滚动；已发布的不搜索时只列最近 3 个（加当前选中的）+「查看全部已发布（N）」进管理页，搜索时全部参与匹配；`visibleReleased` 抽到 meta.ts 单测，切换器加一个渲染测试（jsdom 补 `scrollIntoView` 桩）；前端 72 例（未提交）
+## 12. 0.1.4 之后（0.1.5）
+- [x] 发布 = 验收（用户 2026-11-25 定，设计 14 D8）：milestone 里有新建 / 进行中的任务（含 Epic）时拒绝发布（409 `unfinished` / MCP 文案），发布面板列出并可一键移出；发布时已完成的全部置为已验收（历史「随 <名称> 发布验收」），不再自动结转；summary 改为 delivered / verified_on_release / epics / notes；MCP `transition_milestone` 去掉 carry_over；文档、CHANGELOG、发布面板截图同步（84fad78，随 0.1.5 发布）
+- [x] milestone 切换器不会被撑长（用户提出）：「待规划 / 全部任务」固定在列表上方、「新建 / 管理」固定在底部，只有中间的 milestone 列表滚动；已发布的不搜索时只列最近 3 个（加当前选中的）+「查看全部已发布（N）」进管理页，搜索时全部参与匹配；`visibleReleased` 抽到 meta.ts 单测，切换器加一个渲染测试（jsdom 补 `scrollIntoView` 桩）；前端 72 例（6d84d72，随 0.1.5 发布）

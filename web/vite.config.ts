@@ -9,7 +9,7 @@ export default defineConfig({
   plugins: [
   react(), tailwindcss()],
   resolve: {
-    alias: { '@': path.resolve(__dirname, 'src') },
+    alias: { '@': path.resolve(import.meta.dirname, 'src') },
   },
   server: {
     port: 5173,
@@ -19,9 +19,11 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(__dirname, '../apps/bosun_web/priv/static'),
+    outDir: path.resolve(import.meta.dirname, '../apps/bosun_web/priv/static'),
     emptyOutDir: true,
-    chunkSizeWarningLimit: 1500,
+    // 最大的块是 mermaid 自带的 elk 布局（elkjs 单个编译产物，约 1.5 MB），打包器拆不了，且只在画 elk 布局的图时懒加载；
+    // 改走 Web Worker 不可行（mermaid 交给 elk 的图对象含函数，postMessage 无法克隆）。上限按它留一点余量。
+    chunkSizeWarningLimit: 1600,
   },
   test: {
     environment: 'jsdom',

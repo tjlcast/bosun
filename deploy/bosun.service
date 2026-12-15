@@ -2,7 +2,7 @@
 #
 # 安装：
 #   sudo useradd -r -s /usr/sbin/nologin bosun
-#   sudo mkdir -p /opt/bosun /var/lib/bosun && sudo tar xzf bosun-0.1.0.tar.gz -C /opt/bosun
+#   sudo mkdir -p /opt/bosun /var/lib/bosun && sudo tar xzf bosun-<vsn>.tar.gz -C /opt/bosun
 #   sudo chown -R bosun:bosun /opt/bosun /var/lib/bosun
 #   sudo cp deploy/bosun.service /etc/systemd/system/
 #   sudo cp deploy/bosun.env /etc/bosun.env      # 改端口 / 数据目录

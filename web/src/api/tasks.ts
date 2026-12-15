@@ -1,7 +1,7 @@
 import useSWR, { mutate } from 'swr';
 import { client, fetcher } from './client';
 import { refreshStats } from './stats';
-import type { LinkType, Priority, Status, Task, TaskFilter, TaskKind, TaskListResponse, TestEvidence } from './types';
+import type { FeedbackKind, LinkType, Priority, Status, Task, TaskFilter, TaskKind, TaskListResponse, TestEvidence } from './types';
 
 const taskKey = (id: string) => `/tasks/${id.toUpperCase()}`;
 const listPrefix = (projectKey: string) => `/projects/${projectKey.toUpperCase()}/tasks`;
@@ -70,6 +70,8 @@ export interface TransitionEvidence {
   comment?: string;
   commits?: string[];
   tests?: TestEvidence;
+  /** 随迁移一起写的反馈（原因 / 说明）：后端同一事务写入，迁移失败不落库；不给 comment 时历史备注缺省为 `see <feedback id>` */
+  feedback?: { content: string; kind?: FeedbackKind };
 }
 
 export const createTask = async (projectKey: string, input: TaskInput) => {
@@ -84,6 +86,8 @@ export const updateTask = async (id: string, input: Partial<TaskInput>) => {
 
 export const transitionTask = async (id: string, to: Status, evidence: TransitionEvidence = {}) => {
   const { data } = await client.post<Task>(`${taskKey(id)}/transition`, { to, ...evidence });
+  // 带了反馈：反馈列表缓存也要刷新（详情里的 feedback 已随 data 回来）
+  if (evidence.feedback) await mutate(`${taskKey(id)}/feedback`);
   return applyTask(data);
 };
 

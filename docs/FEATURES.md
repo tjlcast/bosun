@@ -16,7 +16,7 @@ Bosun 是给**人和 AI Agent 一起用**的项目进度 / 任务管理：人用
 | 组织隔离 | 项目、任务、筛选器、操作者都属于组织；别的组织的数据一律「不存在」（含检索与统计） |
 | 用户管理（管理员） | 建账号（邮箱 + 显示名 + 初始密码）、停用 / 恢复、改角色、重置密码；组织里至少保留一个管理员 |
 | 账户页 | 个人资料、改密码、主题（浅 / 深 / 跟随系统）与主题色、默认视图等偏好、我的工作 |
-| API key | 每个用户给自己的 Agent / 脚本建 key（`bsk_…`，明文只显示一次）；权限 `read` / `write` / `manage`，可限定项目白名单与过期日；可撤销、可安全轮换（旧秘密立即失效，权限与历史保留） |
+| API key | 每个用户给自己的 Agent / 脚本建 key（`bsk_…`，明文只显示一次）；权限 `read` / `write` / `manage`（互不隐含，MCP 与 REST 一致：读要 `read`），可限定项目白名单与过期日；可撤销、可安全轮换（旧秘密立即失效，权限与历史保留） |
 | 限流 | 登录、发验证码、改密码按来源 + 邮箱限流（429 + `Retry-After`），反向代理后可信任 `X-Forwarded-For` |
 | 署名 | 网页上的操作署登录用户；Agent 署 `identify` 的名字并记在 key 主人名下；绑定了 key 的会话不能冒名 |
 
@@ -53,6 +53,7 @@ Bosun 是给**人和 AI Agent 一起用**的项目进度 / 任务管理：人用
 | 已撤销 | 新建（恢复） | 不需要了 / 被替代；不是拒绝 |
 
 - 看板上拖到「已完成」「已拒绝」等需要说明的状态时，先弹证据 / 说明面板。
+- 打回 / 拒绝 / 撤销等写的原因作为一条反馈随迁移**一次提交**（同一事务）：迁移失败（被阻塞、状态已被别人改了）反馈也不留，重试不会重复；MCP `transition_task` 同样可带 `feedback`。
 - 每次迁移写进状态历史（谁、何时、备注、提交、测试）。
 
 ## 5. 反馈
@@ -71,6 +72,7 @@ Bosun 是给**人和 AI Agent 一起用**的项目进度 / 任务管理：人用
 ## 7. 关联：依赖与替代
 
 - **依赖**（A depends_on B）：B 没到已完成 / 已验收之前 A 不能开始；成环拒绝；被挡住的任务标「被阻塞」，详情页列出挡路的任务。
+- **依赖跟随替代者**：B 被 C 替代（自动撤销）后，A 改等 C（C 又被替代就等最后那个），不会永远被阻塞；关联卡片与提示条显示「已由 C 替代」。B 是被手动撤销的（没人替代）则仍挡着，需要人处理。
 - **替代**（A replaces B）：A 接手 B，B 若还在新建 / 进行中会自动撤销。
 - 关联可删，删除不改状态。
 
@@ -120,7 +122,7 @@ Bosun 是给**人和 AI Agent 一起用**的项目进度 / 任务管理：人用
 
 ## 13. Agent 接入（MCP）
 
-- `/mcp`（Streamable HTTP），只认 `Authorization: Bearer <api key>`；工具 / 资源 / 提示按组织与 key 的项目白名单过滤，按 key 的权限授权。
+- `/mcp`（Streamable HTTP，legacy 协议：先 `initialize` 建会话，身份挂在会话上），只认 `Authorization: Bearer <api key>`；工具 / 资源 / 提示按组织与 key 的项目白名单过滤，按 key 的权限授权。
 - **工具（28）**：身份 `identify` `whoami` `list_actors`；项目 `list_projects` `get_project` `create_project` `update_project`；任务 `list_tasks` `search_tasks` `get_task` `create_task` `update_task` `transition_task` `link_tasks` `unlink_tasks`；Milestone `list_milestones` `get_milestone` `create_milestone` `update_milestone` `transition_milestone` `assign_milestone`；反馈 `add_feedback` `update_feedback` `list_feedback`；查询 `query_tasks` `list_filters` `save_filter` `delete_filter`。
 - **资源**：`bosun://projects`（含各项目进行中的 milestone）、`bosun://workflow`（协作工作流）、`bosun://bql`（BQL 速查）。
 - **提示**：`work_on_task`——把任务全文、工作流规则和「在不在当前发布里」一起放进上下文。
@@ -128,7 +130,7 @@ Bosun 是给**人和 AI Agent 一起用**的项目进度 / 任务管理：人用
 
 ## 14. REST
 
-- 前端用的全部接口也对脚本开放（Cookie 会话或 Bearer key）；Bearer key 打写接口时按权限拦截（任务协作要 `write`，项目 / milestone / 筛选器管理要 `manage`）。
+- 前端用的全部接口也对脚本开放（Cookie 会话或 Bearer key）；Bearer key 按权限拦截，与 MCP 一致（读接口要 `read`，任务协作要 `write`，项目 / milestone / 筛选器管理要 `manage`；0.1.6 起读接口也查）。
 - 错误统一 JSON：`{error, message, field?, detail?}`，状态码 400 / 401 / 403 / 404 / 409 / 413 / 429。
 - 端点清单见 [README](../README.md#rest)。
 
@@ -144,10 +146,12 @@ Bosun 是给**人和 AI Agent 一起用**的项目进度 / 任务管理：人用
 - Markdown：Milkdown（Crepe）编辑器，GitHub 风格渲染，Mermaid 图。
 - 侧边面板统一：短表单窄、带大段 Markdown 的宽；表单标签 / 控件 / 说明间距一致。
 - 响应式：窄屏侧栏收起；看板支持触屏拖拽。
+- 页面按路由懒加载：首屏只带登录闸门与布局，编辑器、mermaid、查询页的 CodeMirror 等进入时再下载。
 
 ## 17. 部署与运维
 
 - 单个 Erlang release，同一端口提供页面、REST、MCP；数据在 Mnesia，检索索引可随时从 Mnesia 重建（索引格式变了启动时自动重建）。
 - 升级时表结构按字段名自动迁移。
-- 部署方式：`bin/bosun foreground`、systemd、FreeBSD rc.d、Docker Compose（缺省端口 5000，数据挂宿主机目录）。
+- 部署方式：`bin/bosun foreground`、systemd、FreeBSD rc.d、Docker Compose（`scripts/docker-up.sh` 构建，镜像名带版本 `bosun:<vsn>`；缺省端口 5000，数据挂宿主机目录）。
+- 构建要求：Erlang/OTP 27+（推荐 28）、Node 26+、pnpm 10、cmake + libicu（bitcask 的 C++ NIF）。
 - 配置：数据目录、端口、SMTP（未配置时验证码打日志）、Cookie Secure、反向代理、限流参数，见 [README](../README.md)。

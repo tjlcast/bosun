@@ -78,7 +78,11 @@ next_statuses(From) ->
     [To || To <- all(), allowed(From, To)].
 
 %% @doc 执行迁移。
-%% Opts: #{actor, actor_kind, comment, commits => [binary()], tests => map() | undefined}
+%% Opts: #{actor, actor_kind, comment, commits => [binary()], tests => map() | undefined,
+%%         feedback => #{<<"content">>, <<"kind">>} | undefined}
+%% - feedback：随迁移一起追加的一条反馈（打回 / 拒绝 / 撤销的原因）。和状态迁移在**同一事务**里写，
+%%   迁移被拒（非法迁移 / blocked / 自验收缺测试…）时反馈也不落库，重试不会多出重复反馈。
+%%   没给 comment 时历史备注缺省为 `see <feedback id>'
 %% - 从 NEW 领取（→ IN_PROGRESS）的人成为 assignee（执行方）；打回 / 重开不改执行方，除非还没有人领
 %% - 有未满足的 depends_on 时不能从 NEW 开始：{blocked, [Ids]}
 %% - assignee 自己验收（VERIFIED）必须有测试证据：本次 tests.passed = true，或最近一次 DONE 带 tests.passed = true
@@ -95,10 +99,12 @@ transition(TaskId0, To0, Opts) ->
                           C -> C
                       end,
             ok = bosun_actor:touch(Actor, bosun_actor:parse_kind(maps:get(actor_kind, Opts, undefined))),
-            case {parse_commits(maps:get(commits, Opts, [])), parse_tests(maps:get(tests, Opts, undefined))} of
-                {{error, _} = E, _} -> E;
-                {_, {error, _} = E} -> E;
-                {{ok, Commits}, {ok, Tests}} ->
+            case {parse_commits(maps:get(commits, Opts, [])), parse_tests(maps:get(tests, Opts, undefined)),
+                  parse_feedback(maps:get(feedback, Opts, undefined))} of
+                {{error, _} = E, _, _} -> E;
+                {_, {error, _} = E, _} -> E;
+                {_, _, {error, _} = E} -> E;
+                {{ok, Commits}, {ok, Tests}, {ok, Draft}} ->
                     case bosun_store:transaction(fun() ->
                         case bosun_task:read_in_tx(TaskId, write) of
                             [] -> bosun_store:abort(not_found);
@@ -110,10 +116,18 @@ transition(TaskId0, To0, Opts) ->
                                         check_self_verify(To, Actor, T, Tests),
                                         check_blocked(From, To, TaskId),
                                         Now = bosun_util:now_ms(),
+                                        {T0, NewFb} = case Draft of
+                                                          undefined -> {T, undefined};
+                                                          _ -> bosun_feedback:append_in_tx(T, Draft, Actor, Now)
+                                                      end,
+                                        Comment1 = case {Comment, NewFb} of
+                                                       {undefined, #feedback{id = FbId}} -> <<"see ", FbId/binary>>;
+                                                       _ -> Comment
+                                                   end,
                                         Entry = #{from => From, to => To, actor => Actor,
-                                                  comment => Comment, at => Now,
+                                                  comment => Comment1, at => Now,
                                                   commits => Commits, tests => Tests},
-                                        T1 = T#task{status = To,
+                                        T1 = T0#task{status = To,
                                                     history = [Entry | T#task.history],
                                                     updated_at = Now,
                                                     assignee = case {From, To, T#task.assignee} of
@@ -123,11 +137,13 @@ transition(TaskId0, To0, Opts) ->
                                                                end},
                                         ok = mnesia:write(T1),
                                         Touched = sync_epics_in_tx([T1#task.epic], Actor, Now, <<"step reopened (auto)">>),
-                                        {bosun_json:task_full(T1, bosun_feedback:read_in_tx(TaskId)), Touched}
+                                        {bosun_json:task_full(T1, bosun_feedback:read_in_tx(TaskId)), Touched, NewFb}
                                 end
                         end
                     end) of
-                        {ok, {Json, Touched}} ->
+                        {ok, {Json, Touched, NewFb}} ->
+                            NewFb =:= undefined orelse
+                                bosun_search:index_feedback(bosun_json:feedback_to_map(NewFb)),
                             reindex_epics(Touched),
                             bosun_task:indexed({ok, Json});
                         {error, _} = E -> E
@@ -223,6 +239,17 @@ parse_commits(List) when is_list(List) ->
         false -> {error, {invalid, commits, <<"expected git commit hashes (7-64 hex chars)">>}}
     end;
 parse_commits(_) -> {error, {invalid, commits, <<"expected a list of git commit hashes">>}}.
+
+%% feedback：#{content, kind}，content 必填；校验错误统一报在 feedback 字段上
+parse_feedback(undefined) -> {ok, undefined};
+parse_feedback(null) -> {ok, undefined};
+parse_feedback(Map) when is_map(Map) ->
+    case bosun_feedback:draft(Map) of
+        {ok, _} = Ok -> Ok;
+        {error, {invalid, Field, Msg}} ->
+            {error, {invalid, feedback, <<"feedback.", (atom_to_binary(Field, utf8))/binary, " ", Msg/binary>>}}
+    end;
+parse_feedback(_) -> {error, {invalid, feedback, <<"expected an object {content, kind}">>}}.
 
 %% tests：#{command, passed, summary}，passed 必填
 parse_tests(undefined) -> {ok, undefined};
