@@ -81,7 +81,7 @@ cd web && pnpm dev          # http://localhost:5173
 ## 生产 release
 
 ```bash
-scripts/build-release.sh    # 前端 + rebar3 as prod tar → _build/prod/rel/bosun/bosun-<vsn>.tar.gz（vsn 取 rebar.config，当前 0.1.6）
+scripts/build-release.sh    # 前端 + rebar3 as prod tar → _build/prod/rel/bosun/bosun-<vsn>.tar.gz（vsn 取 rebar.config，当前 0.1.7）
 ```
 
 解压后 `bin/bosun foreground|start|stop|remote_console`。自带 ERTS，只能在同 OS / 架构上跑。环境变量（见 `release.env.example`）：

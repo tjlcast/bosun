@@ -3,6 +3,15 @@
 本文件记录 Bosun 各版本的变化，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 每一版的细节见 [`TASK.md`](TASK.md) 与 [`tasks/`](tasks/) 下的任务记录；设计见 [`designs/`](designs/)。
 
+## [0.1.7] — 2026-12-16
+
+跟随 bitcask 上游 16.1.1 的小版本修复，Bosun API 与数据格式不变。
+
+### 变更
+
+- **Erlang 依赖**
+  - bitcask `16.1.0` → `16.1.1`（仍按 `git_subdir` 取 `apps/bitcask`）：上游随 libbitcask `15.1.0` → `15.1.1` 统一检索入口边界 `k` 的口径（`k = 0` 回空、`k` 极大不报错，`_ex` 分页的 `k + offset` 饱和）。C++ ABI 兼容、盘上格式不变；Bosun 的 Erlang 调用本来就对 `k <= 0` 取缺省、对超大 `k` 夹取，API 行为不变。重编 NIF 即获得上游修复，已有索引直接打开。
+
 ## [0.1.6] — 2026-12-14
 
 依赖升级到最新版并完成适配，Node 升到 26；另去掉 MCP 工具 schema 里必被拒的 actor / author 参数；修掉文档核对时发现的 4 个代码问题（REST 读权限、迁移与反馈不在一个事务、被替代的依赖永远阻塞、BQL 说明漏字段）。

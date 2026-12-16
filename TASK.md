@@ -78,6 +78,7 @@
 - [x] [bitcask 13.1.1 → 13.1.2](tasks/2026-11-25-bitcask-13.1.2-upgrade.md)：PATCH，上游只升了内嵌的 libbitcask（库源码无变化）；代码不用改
 - [x] [bitcask 13.1.2 → 13.2.0](tasks/2026-11-25-bitcask-13.2.0-upgrade.md)：上游只改图层（布局 2），bosun 只用检索，代码不用改；这次也用 docker build 验了 git_subdir 干净拉取
 - [x] [依赖全部升到最新（0.1.6）](tasks/2026-12-14-deps-upgrade-0.1.6.md)：bitcask 13.2.0 → 16.1.0、cowboy 2.22（ranch 2）、gun 2.9、beamai v3.2.1 / beamai_extra v3.0.0（MCP 显式 legacy 协议）、前端 vite 8 / vitest 5 / react-router 8 / mermaid 12 / TypeScript 7；页面按路由懒加载；Node 升到 26（Docker 构建镜像、`engines`）；全量核对文档与代码
+- [x] [跟随 bitcask 16.1.1（0.1.7）](tasks/2026-12-16-bitcask-16.1.1-0.1.7.md)：bitcask 16.1.0 → 16.1.1；接口与盘上格式不变，重编 NIF 获得上游边界修复
 - [x] [审查：缺陷修复与优化](tasks/2026-11-19-audit-fixes.md)：key 轮换越权、导入跨组织写、序号回退覆盖、BQL 500、Epic 级联、前端提示全哑等；没动的建议也列在里面
 
 ## 9. 前端 UI 优化（2026-11-25）

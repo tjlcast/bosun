@@ -20,7 +20,7 @@
 - `v` 是索引格式版本（`?SCHEMA`，当前 3）。启动时抽一篇文档看版本，对不上就**丢掉这一代**、另起一代从 Mnesia 全量重建——meta 结构变了、或引擎升级后旧索引不能沿用，只需把 `?SCHEMA` 加一。
   - 2 → 3：bitcask 6.7.1 → 10.0.0。8.1.0 把默认字段的盘上标识改了，旧版本写的封存段不能无损沿用；逐 key 删再写清不干净，所以是整目录重建。
   - 10.0.0 → 12.0.0 不用加：盘上格式没变，分数是查询时现算的。12.0.0 只有写入字符串数组 meta 才会把 `bitcask.meta` 升到旧版本打不开的 v7，本项目的 meta 都是标量。
-  - 12.0.0 → 16.1.0（经 13.x / 14 / 15 / 16）也不用加：几次破坏性变化（libbitcask 15 的 C++ ABI、向量生成拆到 `bitcask_vector`）都不碰盘上格式与本项目用到的检索接口，既有索引直接打开（见 tasks/2026-12-14-deps-upgrade-0.1.6.md）。
+  - 12.0.0 → 16.1.1（经 13.x / 14 / 15 / 16）也不用加：几次破坏性变化（libbitcask 15 的 C++ ABI、向量生成拆到 `bitcask_vector`）都不碰盘上格式与本项目用到的检索接口，既有索引直接打开（见 tasks/2026-12-14-deps-upgrade-0.1.6.md）。
 - 这一代打不开（损坏 / 版本不兼容）同样丢掉另起一代，不拦启动。
 - 分代之前的旧布局（bitcask 文件直接放在 `search_dir` 下）启动时整个清掉重来；只在根目录里确实有 `bitcask.meta` / `bitcask.write.lock` / `*.bitcask.data` 时才删，别的文件一概不碰，`search_dir` 配错不会误删。
 - **定时 merge**：bitcask 是追加写，任务每改一次索引里就多一篇、旧的那篇一直占着盘。写进程每 `search_merge_interval`（缺省 6 小时；`off` 关掉）看一眼各数据文件的死字节，超过 `search_merge_min_dead_bytes`（缺省 1 MB）且占到全部数据一半以上，就把当前写文件封口（`close_write_file`，引擎只并封了口的文件），并掉碎片率 ≥ 40% 的文件和所有 10 MB 以下的小文件（旁车 `merge`，不占写锁，读写都不停）。`bosun_search:merge/0` 手动触发，`merge(force)` 不看门槛。
@@ -47,4 +47,4 @@
 
 ## 5. 依赖
 
-`{bitcask, {git_subdir, "https://github.com/DavidAlphaFox/bitcask.git", {tag, "16.1.0"}, "apps/bitcask"}}`（最低 OTP 27；13.1.0 起 bitcask 是 umbrella，按子目录依赖；干净环境按 `git_subdir` 拉取要用 13.1.1 及之后，13.1.0 这个 tag 编不出 NIF）；pre_hooks 用 cmake 编 NIF（需 cmake + libicu-dev）。release 里加 `bitcask`。
+`{bitcask, {git_subdir, "https://github.com/DavidAlphaFox/bitcask.git", {tag, "16.1.1"}, "apps/bitcask"}}`（最低 OTP 27；13.1.0 起 bitcask 是 umbrella，按子目录依赖；干净环境按 `git_subdir` 拉取要用 13.1.1 及之后，13.1.0 这个 tag 编不出 NIF）；pre_hooks 用 cmake 编 NIF（需 cmake + libicu-dev）。release 里加 `bitcask`。
