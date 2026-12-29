@@ -27,14 +27,19 @@ handle(keys, _, _, _, Req) ->
     method_not_allowed(Req, <<"GET, POST">>);
 handle(rotate, <<"POST">>, Id, Uid, Req) ->
     case bosun_api_key:rotate(Uid, Id) of
-        {ok, _} = OK -> reply_result(201, OK, Req);
+        {ok, _} = OK ->
+            %% 旧明文已失效：用旧 key 建立的 MCP 会话一并终止，客户端换新 key 重新 initialize
+            _ = bosun_identity:drop_sessions({key, Id}),
+            reply_result(201, OK, Req);
         {error, R} -> reply_error(Req, R)
     end;
 handle(rotate, _, _, _, Req) ->
     method_not_allowed(Req, <<"POST">>);
 handle(key, <<"DELETE">>, Id, Uid, Req) ->
     case bosun_api_key:revoke(Uid, Id) of
-        {ok, _} -> cowboy_req:reply(204, #{}, <<>>, Req);
+        {ok, _} ->
+            _ = bosun_identity:drop_sessions({key, Id}),
+            cowboy_req:reply(204, #{}, <<>>, Req);
         {error, R} -> reply_error(Req, R)
     end;
 handle(key, _, _, _, Req) ->

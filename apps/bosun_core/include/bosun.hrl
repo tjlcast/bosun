@@ -134,7 +134,8 @@
     created_at   :: integer(),
     rotated_at   :: integer() | undefined,
     last_used_at :: integer() | undefined,
-    revoked_at   :: integer() | undefined
+    revoked_at   :: integer() | undefined,
+    revoked_by   :: binary() | undefined  %% 谁撤销的（user_id）；不是 key 主人 = 管理员吊销
 }).
 
 %% 注册邮箱验证码：一个邮箱同时只有一条

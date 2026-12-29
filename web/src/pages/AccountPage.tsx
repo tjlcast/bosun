@@ -13,6 +13,7 @@ import RelativeTime from '@/components/RelativeTime';
 import Section from '@/components/Section';
 import { useApiError } from '@/components/useApiError';
 import KeyFormPanel from '@/features/account/KeyFormPanel';
+import { keyStatusLabel } from '@/features/account/keyStatus';
 import PasswordPanel from '@/features/account/PasswordPanel';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -257,7 +258,7 @@ const AccountPage = () => {
                     </TableHeader>
                     <TableBody>
                       {keys.map((k) => (
-                        <TableRow key={k.id} className={k.status === 'revoked' ? 'opacity-55' : undefined}>
+                        <TableRow key={k.id} className={k.status !== 'active' ? 'opacity-55' : undefined}>
                           <TableCell className="pl-5">
                             <div className="font-medium">{k.name}</div>
                             <code className="text-xs text-muted-foreground">{k.prefix}…</code>
@@ -275,7 +276,7 @@ const AccountPage = () => {
                           <TableCell>
                             <span className="inline-flex items-center gap-1.5 text-sm">
                               <span className={cn('size-2 rounded-full', k.status === 'active' ? 'bg-emerald-500' : 'bg-muted-foreground/50')} />
-                              {k.status === 'active' ? '有效' : '已撤销'}
+                              {keyStatusLabel(k)}
                             </span>
                           </TableCell>
                           <TableCell className="pr-5 text-right">

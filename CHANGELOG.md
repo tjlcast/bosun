@@ -3,6 +3,32 @@
 本文件记录 Bosun 各版本的变化，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 每一版的细节见 [`TASK.md`](TASK.md) 与 [`tasks/`](tasks/) 下的任务记录；设计见 [`designs/`](designs/)。
 
+## [0.1.8] — 2026-12-29
+
+跟随 bitcask 16.2.0；API Key 与 MCP 会话安全加固（审查记录见 [`tasks/2026-12-28-bitcask-16.2.0-key-security.md`](tasks/2026-12-28-bitcask-16.2.0-key-security.md)）。
+
+### 新增
+
+- 管理员管理成员的 API key：`GET /api/v1/users/:id/keys`（含已撤销）、`DELETE /api/v1/users/:id/keys/:kid`（吊销一把）、`DELETE /api/v1/users/:id/keys`（吊销全部有效 key）；只限本组织，Bearer 调用要 `manage`。组织页成员行菜单「API Key…」。吊销是终态，主人不能轮换；主人的 key 列表显示「管理员已吊销」（key 多 `revoked_by` / `revoked_by_admin` 字段）。
+
+### 安全
+
+- key 撤销 / 轮换 / 被管理员吊销、用户被停用后，**立即终止**相关 MCP 会话（含 SSE 推送流），不再等下一次请求才 401。
+- MCP 会话钉死在建立它的 key 上：别的 key（哪怕同一用户）带同一个 `mcp-session-id` → 403 `mcp_session_key_mismatch`。以前会把会话主体改成后来的 key。
+- 没绑定主体的 MCP 会话缺省拒绝执行工具 / 资源 / 提示（兜底，避免落进看得到所有组织的系统作用域）。
+- Cookie 会话的写请求必须带 `X-Bosun-Request` 头，否则 403 `csrf_header_missing`（CSRF 纵深防御，挡同站跨端口 / 子域请求）；前端已统一加，Bearer key 不受影响。⚠ 自己用 Cookie 调写接口的脚本要加这个头。
+
+### 修复
+
+- 只读 / 读写 key 连不上 MCP：REST 的「未登记写方法要 manage」把 `POST /mcp` 也算进去，initialize 直接 403（0.1.6 起）。现在 `/mcp` 只按工具授权。
+- 过期的 key 在列表里显示「有效」：`status` 增加 `expired`。
+
+### 变更
+
+- **Erlang 依赖**
+  - bitcask `16.1.1` → `16.2.0`（经 16.1.2）：libbitcask 15.1.2 读路径 fd 统一 `CLOEXEC`；15.2.0 上游 C API 新增 compact / 段统计（Erlang 门面未暴露）。接口与盘上格式不变，已有索引直接打开。
+- 表 `api_key` 增加 `revoked_by` 列，启动时自动迁移。
+
 ## [0.1.7] — 2026-12-16
 
 跟随 bitcask 上游 16.1.1 的小版本修复，Bosun API 与数据格式不变。
@@ -131,7 +157,7 @@
 - 前端全量迁移到 shadcn / Tailwind；导入导出（replace / merge）；生产 release、systemd、FreeBSD rc.d、Docker Compose（端口 5000）。
 - 两轮全项目审查的缺陷与安全修复；检索引擎 bitcask 6.7.1 → 12.0.1。
 
-[未发布]: https://github.com/TTalkPro/bosun/compare/0.1.4...HEAD
+[0.1.8]: https://github.com/TTalkPro/bosun/compare/0.1.7...0.1.8
 [0.1.4]: https://github.com/TTalkPro/bosun/compare/0.1.3...0.1.4
 [0.1.3]: https://github.com/TTalkPro/bosun/compare/0.1.2...0.1.3
 [0.1.2]: https://github.com/TTalkPro/bosun/compare/0.1.1...0.1.2

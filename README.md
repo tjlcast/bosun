@@ -66,7 +66,7 @@ rebar3 shell                # 交互式
 
 - 注册人是组织管理员；在「组织与用户」页给同事建账号（邮箱 + 显示名 + 初始密码，线下告知；用户登录后可改密）。管理员还能停用 / 恢复 / 改角色 / 重置密码，并负责导入导出。
 - 显示名就是任务历史 / Feedback 里的署名；Agent 通过 MCP 写入时署 `identify` 的名字，同时记在 key 主人的账号下。
-- 每个用户在「账户与 API Key」页给自己的 Agent 建 key（`bsk_…`，只显示一次，可撤销）。`/mcp` 只认 `Authorization: Bearer <key>`；REST 也接受 Bearer（脚本用）。Bearer key 的权限 MCP 与 REST 一致：读（含 REST 的全部 GET）要 `read`，任务协作要 `write`，项目 / milestone / 筛选器 / key 管理要 `manage`，`write` 不隐含 `read`（0.1.6 起；`GET /api/v1/auth/me` 始终可用）。Web 登录会话不受 key 权限限制。
+- 每个用户在「账户与 API Key」页给自己的 Agent 建 key（`bsk_…`，只显示一次，可撤销）。`/mcp` 只认 `Authorization: Bearer <key>`；REST 也接受 Bearer（脚本用）。Bearer key 的权限 MCP 与 REST 一致：读（含 REST 的全部 GET）要 `read`，任务协作要 `write`，项目 / milestone / 筛选器 / key 管理要 `manage`，`write` 不隐含 `read`（0.1.6 起；`GET /api/v1/auth/me` 始终可用）。Web 登录会话不受 key 权限限制。管理员可在「组织」页成员行菜单「API Key…」查看并吊销成员的 key（吊销即终态，相关 MCP 会话立即断开）；一个 MCP 会话只认建立它的那把 key。
 - 项目 key 全局唯一；别的组织占了就换一个。
 - **从无认证版本升级**：旧项目没有组织，任何人都看不到。注册组织后在 shell 里收编一次：
   `bin/bosun remote_console` → `bosun_org:adopt_orphans(<<"o1">>).`（开发时 `rebar3 shell` 同理；`o1` 是组织 id，「组织」页能看到）。
@@ -81,7 +81,7 @@ cd web && pnpm dev          # http://localhost:5173
 ## 生产 release
 
 ```bash
-scripts/build-release.sh    # 前端 + rebar3 as prod tar → _build/prod/rel/bosun/bosun-<vsn>.tar.gz（vsn 取 rebar.config，当前 0.1.7）
+scripts/build-release.sh    # 前端 + rebar3 as prod tar → _build/prod/rel/bosun/bosun-<vsn>.tar.gz（vsn 取 rebar.config，当前 0.1.8）
 ```
 
 解压后 `bin/bosun foreground|start|stop|remote_console`。自带 ERTS，只能在同 OS / 架构上跑。环境变量（见 `release.env.example`）：
@@ -162,6 +162,8 @@ claude mcp add --transport http --scope user bosun http://127.0.0.1:5000/mcp \
 
 除 `auth/register*`、`auth/login`、`workflow.md` 外都要登录（Cookie `bosun_session`）或 `Authorization: Bearer <api key>`；标 admin 的只有组织管理员能调。
 
+Cookie 会话调用写接口（非 GET / HEAD / OPTIONS）要带 `X-Bosun-Request: 1`（CSRF 防护）；Bearer key 不需要。0.1.8 起生效。
+
 | 方法 | 路径 |
 |---|---|
 | POST | `/api/v1/auth/register/code`（`{email}` → 202）、`/api/v1/auth/register`（`{org_name,email,code,name,password}` → 201 + Cookie）、`/api/v1/auth/login`、`/api/v1/auth/logout`、`/api/v1/auth/password`（`{current,new}`） |
@@ -169,6 +171,7 @@ claude mcp add --transport http --scope user bosun http://127.0.0.1:5000/mcp \
 | GET / PATCH | `/api/v1/org`（PATCH admin） |
 | GET / POST | `/api/v1/users`；GET / PATCH `/api/v1/users/:id`（admin；`name role status password`） |
 | GET / POST | `/api/v1/keys`（POST `{name, scopes?, project_keys?, expires_at?}`，返回明文 `key`，仅一次）；DELETE `/api/v1/keys/:id`（撤销）；POST `/api/v1/keys/:id/rotate`（轮换，返回新明文） |
+| GET / DELETE | `/api/v1/users/:id/keys`（admin：列出成员的 key / 吊销全部有效 key）；DELETE `/api/v1/users/:id/keys/:kid`（admin：吊销一把） |
 | GET | `/api/v1/actors` |
 | GET | `/api/v1/workflow.md?lang=zh\|en`（协作工作流文档，`text/markdown`） |
 | GET | `/api/v1/search?q=&project=&limit=` |

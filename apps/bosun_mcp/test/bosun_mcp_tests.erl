@@ -3,7 +3,10 @@
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("beamai_mcp/include/beamai_mcp.hrl").
 
-setup() -> ok = bosun_test_env:setup().
+%% 这里直接调 handler、不走 /mcp：没绑主体的「系统作用域」要显式放行（生产缺省拒绝）
+setup() ->
+    ok = application:set_env(bosun_mcp, allow_unbound_session, true),
+    ok = bosun_test_env:setup().
 
 mcp_test_() ->
     Tests = [
@@ -21,7 +24,9 @@ mcp_test_() ->
         {"session identity", fun session_identity/0},
         {"bound user & org scope", fun bound_user_scope/0},
         {"key scopes & actor binding", fun key_scopes_and_actor/0},
-        {"identify cannot take another user's name", fun identify_no_impersonation/0}
+        {"identify cannot take another user's name", fun identify_no_impersonation/0},
+        {"session pinned to its key; drop_sessions", fun session_key_pinning/0},
+        {"unbound session rejected by default", fun unbound_session_rejected/0}
     ],
     {foreach, fun setup/0, fun(_) -> ok end,
      [fun(_) -> T end || T <- Tests]}.
@@ -439,3 +444,39 @@ milestones() ->
     [Prompt] = bosun_mcp:prompts(),
     {ok, [#{<<"content">> := #{<<"text">> := Text}}]} = (Prompt#mcp_prompt.handler)(#{<<"task_id">> => <<"MS-2">>}),
     ?assertNotEqual(nomatch, binary:match(Text, <<"It belongs to the active milestone 0.2.0 (MS-M2)">>)).
+
+%% 会话钉死在第一次绑定的 key 上：同一用户换 key、或换成别的用户都拒绝，原绑定不变；
+%% drop_sessions 按 key / 按用户终止会话进程
+session_key_pinning() ->
+    A = register_org(<<"Acme">>, <<"alice@acme.io">>, <<"Alice">>),
+    B = register_org(<<"Beta">>, <<"bob@beta.io">>, <<"Bob">>),
+    Parent = self(),
+    Loop = fun Wait() -> receive stop -> ok; _ -> Wait() end end,
+    S1 = spawn(fun() -> Parent ! {ready, self()}, Loop() end),
+    receive {ready, S1} -> ok end,
+    ok = bosun_identity:bind(S1, A#{key_id => <<"k1">>}, <<"sid-1">>),
+    ok = bosun_identity:bind(S1, A#{key_id => <<"k1">>}, <<"sid-1">>),
+    ?assertEqual({error, key_mismatch}, bosun_identity:bind(S1, A#{key_id => <<"k2">>}, <<"sid-1">>)),
+    ?assertEqual({error, key_mismatch}, bosun_identity:bind(S1, B#{key_id => <<"k1">>}, <<"sid-1">>)),
+    {ok, #{user := #{key_id := <<"k1">>, name := <<"Alice">>}}} = bosun_identity:lookup(S1),
+    S2 = spawn(fun() -> Loop() end),
+    ok = bosun_identity:bind(S2, B#{key_id => <<"k9">>}),
+    %% 不相干的 key 不动；registry 里没有这个 sid 时退回直接停进程
+    ?assertEqual(0, bosun_identity:drop_sessions({key, <<"k-none">>})),
+    M1 = monitor(process, S1),
+    ?assertEqual(1, bosun_identity:drop_sessions({key, <<"k1">>})),
+    receive {'DOWN', M1, process, S1, _} -> ok after 2000 -> error(session_not_stopped) end,
+    ?assert(is_process_alive(S2)),
+    M2 = monitor(process, S2),
+    ?assertEqual(1, bosun_identity:drop_sessions({user, maps:get(user_id, B)})),
+    receive {'DOWN', M2, process, S2, _} -> ok after 2000 -> error(session_not_stopped) end,
+    ok.
+
+unbound_session_rejected() ->
+    ok = application:set_env(bosun_mcp, allow_unbound_session, false),
+    try
+        {error, E} = in_session(fun() -> call(<<"list_projects">>, #{}) end),
+        ?assertMatch(<<"unauthorized: this MCP session is not bound", _/binary>>, E)
+    after
+        application:set_env(bosun_mcp, allow_unbound_session, true)
+    end.

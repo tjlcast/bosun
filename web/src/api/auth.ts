@@ -47,7 +47,10 @@ export interface ApiKey {
   rotated_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
-  status: 'active' | 'revoked';
+  /** 撤销人 user id；不是 key 主人 = 管理员吊销 */
+  revoked_by: string | null;
+  revoked_by_admin: boolean;
+  status: 'active' | 'revoked' | 'expired';
 }
 
 /** 新建 key 的返回：`key` 是明文，只此一次 */
@@ -143,4 +146,18 @@ export const rotateKey = async (id: string) => {
 export const revokeKey = async (id: string) => {
   await client.delete(`${KEYS}/${id}`);
   await mutate(KEYS);
+};
+
+// 成员的 API key（admin）：列表含已撤销；吊销是终态，相关 MCP 会话立即断开
+const userKeysUrl = (uid: string) => `${USERS}/${uid}/keys`;
+export const useUserKeys = (uid: string | null) => useSWR<{ keys: ApiKey[] }>(uid ? userKeysUrl(uid) : null, fetcher);
+export const revokeUserKey = async (uid: string, kid: string) => {
+  const { data } = await client.delete<ApiKey>(`${userKeysUrl(uid)}/${kid}`);
+  await mutate(userKeysUrl(uid));
+  return data;
+};
+export const revokeAllUserKeys = async (uid: string) => {
+  const { data } = await client.delete<{ revoked: ApiKey[] }>(userKeysUrl(uid));
+  await mutate(userKeysUrl(uid));
+  return data.revoked;
 };

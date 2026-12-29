@@ -19,6 +19,7 @@ import UserFormPanel from '@/features/org/UserFormPanel';
 import TeamLoad from '@/features/org/TeamLoad';
 import { openTasksQuery } from '@/features/org/queries';
 import UserRowMenu from '@/features/org/UserRowMenu';
+import UserKeysPanel from '@/features/org/UserKeysPanel';
 import { useStats } from '@/api/stats';
 import { cn } from '@/lib/utils';
 import { paths } from '@/routes/paths';
@@ -72,6 +73,7 @@ const OrgPage = () => {
   const [orgName, setOrgName] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<User | null>(null);
+  const [keysOf, setKeysOf] = useState<User | null>(null);
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
@@ -211,7 +213,7 @@ const OrgPage = () => {
                     <TableCell>{u.last_login_at ? <RelativeTime value={u.last_login_at} /> : <span className="text-xs text-muted-foreground">从未</span>}</TableCell>
                     <TableCell><RelativeTime value={u.created_at} /></TableCell>
                     <TableCell className="pr-5 text-right">
-                      <UserRowMenu user={u} isSelf={u.id === me.user.id} onEdit={() => setEditing(u)} />
+                      <UserRowMenu user={u} isSelf={u.id === me.user.id} onEdit={() => setEditing(u)} onKeys={() => setKeysOf(u)} />
                     </TableCell>
                   </TableRow>
                 ))}
@@ -280,6 +282,7 @@ const OrgPage = () => {
 
       {creating && <UserFormPanel onClose={() => setCreating(false)} />}
       {editing && <UserFormPanel user={editing} onClose={() => setEditing(null)} />}
+      {keysOf && <UserKeysPanel user={keysOf} onClose={() => setKeysOf(null)} />}
     </div>
   );
 };

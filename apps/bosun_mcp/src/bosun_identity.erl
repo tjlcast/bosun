@@ -8,11 +8,15 @@
 %%% 身份来源：`identify' 工具显式设置 > 自动名 `agent-<会话短id>'（首次用到时生成并
 %%% 记住，同一会话内稳定）。不强制 identify——自动名已经保证多个 worktree 互不混淆，
 %%% 只是可读性差，workflow 文档催 Agent 一开始就 identify。
+%%%
+%%% 会话与 key 绑死：第一次 `bind/3' 记下 key_id 与 mcp-session-id，之后换别的 key（或换成
+%%% 别的用户）带同一个 session id 一律 `key_mismatch'，不改写主体。key 被撤销 / 轮换、用户被
+%%% 停用时 web 层调 `drop_sessions/1' 主动终止相关会话（顺带关掉 SSE 推送流）。
 %%%-------------------------------------------------------------------
 -module(bosun_identity).
 -behaviour(gen_server).
 
--export([start_link/0, identify/1, bind/2, current/0, current/1, lookup/1, to_map/1, principal/0]).
+-export([start_link/0, identify/1, bind/2, bind/3, drop_sessions/1, current/0, current/1, lookup/1, to_map/1, principal/0]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -define(TAB, bosun_identity).
@@ -20,7 +24,8 @@
 %% user：这个会话用的 API key 的主人（bosun_web_auth 每个请求绑一次），决定数据作用域
 -type identity() :: #{name := binary(), kind := human | agent,
                       project => binary() | undefined, worktree => binary() | undefined,
-                      explicit := boolean(), user => bosun_scope:principal() | undefined}.
+                      explicit := boolean(), user => bosun_scope:principal() | undefined,
+                      session_id => binary() | undefined}.
 -export_type([identity/0]).
 
 start_link() ->
@@ -70,13 +75,55 @@ impersonates(_Name, _NoPrincipal) ->
     false.
 
 %% @doc 把主体（API key 的主人）绑到会话进程；identify 过的名字保留。
--spec bind(pid(), bosun_scope:principal()) -> ok.
-bind(Pid, P) ->
-    Id = case lookup(Pid) of
-             {ok, Existing} -> Existing#{user => P};
-             error -> (auto_identity(Pid))#{user => P}
-         end,
-    gen_server:call(?MODULE, {set, Pid, Id}).
+-spec bind(pid(), bosun_scope:principal()) -> ok | {error, key_mismatch}.
+bind(Pid, P) -> bind(Pid, P, undefined).
+
+%% @doc 同 bind/2，并记下 mcp-session-id（drop_sessions 靠它终止会话）。
+%% 会话已绑过别的 key / 别的用户 → `{error, key_mismatch}'，原绑定不动。
+-spec bind(pid(), bosun_scope:principal(), binary() | undefined) -> ok | {error, key_mismatch}.
+bind(Pid, P, Sid) ->
+    case lookup(Pid) of
+        {ok, #{user := #{} = Old} = Existing} ->
+            case same_credential(Old, P) of
+                true -> gen_server:call(?MODULE, {set, Pid, with_sid(Existing#{user => P}, Sid)});
+                false -> {error, key_mismatch}
+            end;
+        {ok, Existing} ->
+            gen_server:call(?MODULE, {set, Pid, with_sid(Existing#{user => P}, Sid)});
+        error ->
+            gen_server:call(?MODULE, {set, Pid, with_sid((auto_identity(Pid))#{user => P}, Sid)})
+    end.
+
+same_credential(#{user_id := U} = Old, #{user_id := U} = New) ->
+    maps:get(key_id, Old, undefined) =:= maps:get(key_id, New, undefined);
+same_credential(_, _) -> false.
+
+with_sid(Id, undefined) -> Id;
+with_sid(Id, Sid) -> Id#{session_id => Sid}.
+
+%% @doc 终止匹配的 MCP 会话：`{key, KeyId}'（撤销 / 轮换）或 `{user, UserId}'（停用）。
+%% 返回终止了几个。会话进程退出后本表的 'DOWN' 会清掉条目。
+-spec drop_sessions({key, binary()} | {user, binary()}) -> non_neg_integer().
+drop_sessions(Match) ->
+    Entries = try ets:tab2list(?TAB) catch error:badarg -> [] end,
+    Hits = [{Pid, maps:get(session_id, Id, undefined)}
+            || {Pid, #{user := #{} = U} = Id} <- Entries, matches(Match, U)],
+    lists:foreach(fun({Pid, Sid}) -> stop_session(Pid, Sid) end, Hits),
+    length(Hits).
+
+matches({key, Kid}, #{key_id := Kid}) -> true;
+matches({user, Uid}, #{user_id := Uid}) -> true;
+matches(_, _) -> false.
+
+%% 有 session id 走 registry（同时停 SSE 流、摘登记）；没有就直接停会话进程
+stop_session(Pid, Sid) when is_binary(Sid) ->
+    case catch beamai_mcp_session_registry:delete(Sid) of
+        ok -> ok;
+        _ -> stop_session(Pid, undefined)
+    end;
+stop_session(Pid, _) ->
+    exit(Pid, kill),
+    ok.
 
 %% @doc 当前会话绑定的主体（没有 = 系统作用域，只在纯领域测试里出现）。
 -spec principal() -> bosun_scope:principal() | undefined.

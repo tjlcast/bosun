@@ -6,6 +6,7 @@
 %%%   api_key  只认 `Authorization: Bearer <key>'（/mcp）；带 mcp-session-id 时把主体绑到会话
 %%%   admin    Cookie 或 Bearer，且 role = admin，否则 403
 %%%   缺省     Cookie 会话或 Bearer key
+%%% Cookie 会话的写请求还要带 `X-Bosun-Request' 头（CSRF 纵深防御，见 csrf_check/3）。
 %%% 通过后 `bosun_scope:set(P)'（本请求进程），并放进 Req 的 `bosun_principal'。
 %%%-------------------------------------------------------------------
 -module(bosun_web_auth).
@@ -26,11 +27,16 @@ execute(Req, #{handler_opts := Opts} = Env) ->
                     {stop, reply_error(Req, forbidden_role)};
                 {ok, P} ->
                     ok = bosun_scope:set(P),
-                    case authorize_scope(Req, P) of
-                        ok ->
-                            Mode =:= api_key andalso bind_mcp_session(Req, P),
-                            {ok, Req#{bosun_principal => P}, Env};
-                        {error, Scope} -> {stop, reply_error(Req, {forbidden_scope, Scope})}
+                    case {authorize_scope(Req, P), csrf_check(Mode, Req, P)} of
+                        {ok, ok} ->
+                            case Mode =:= api_key andalso bind_mcp_session(Req, P) of
+                                {error, key_mismatch} ->
+                                    {stop, reply_error(Req, mcp_session_key_mismatch)};
+                                _ ->
+                                    {ok, Req#{bosun_principal => P}, Env}
+                            end;
+                        {{error, Scope}, _} -> {stop, reply_error(Req, {forbidden_scope, Scope})};
+                        {ok, {error, csrf}} -> {stop, reply_error(Req, csrf_header_missing)}
                     end;
                 {error, Reason} ->
                     {stop, reply_unauthorized(Req, Mode, Reason)}
@@ -106,6 +112,8 @@ required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"keys">>, _, <<"rotate">
 required_scope(<<"PATCH">>,  [_, <<"api">>, <<"v1">>, <<"org">>]) -> <<"manage">>;
 required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"users">>]) -> <<"manage">>;
 required_scope(<<"PATCH">>,  [_, <<"api">>, <<"v1">>, <<"users">>, _]) -> <<"manage">>;
+%% 成员 key 管理（admin）：看列表也要 manage——只读 key 不该拿来盘点别人的 key
+required_scope(<<"GET">>,    [_, <<"api">>, <<"v1">>, <<"users">>, _, <<"keys">>]) -> <<"manage">>;
 required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"projects">>]) -> <<"manage">>;
 required_scope(<<"PATCH">>,  [_, <<"api">>, <<"v1">>, <<"projects">>, _]) -> <<"manage">>;
 required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"projects">>, _, <<"tasks">>]) -> <<"write">>;
@@ -125,19 +133,39 @@ required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"auth">>, <<"password">>
 required_scope(<<"POST">>,   [_, <<"api">>, <<"v1">>, <<"auth">>, <<"logout">>]) -> none;
 required_scope(<<"GET">>,    [_, <<"api">>, <<"v1">>, <<"auth">>, <<"me">>]) -> none;
 required_scope(<<"OPTIONS">>, _) -> none;
+%% /mcp 的授权按工具做（bosun_mcp:authorize_tool/2：read / write / manage 各自对应工具）；
+%% 这里再按 HTTP 方法缺省要 manage 的话，只读 / 读写 key 连 initialize 都过不去（0.1.6～0.1.7 的 bug）
+required_scope(_, [_, <<"mcp">>]) -> none;
 required_scope(Method, _) when Method =:= <<"GET">>; Method =:= <<"HEAD">> -> <<"read">>;
 required_scope(_, _) -> <<"manage">>.
 
-%% MCP 工具在会话进程里执行；把主体绑到那个进程，工具调用前从它取作用域
+%% MCP 工具在会话进程里执行；把主体绑到那个进程，工具调用前从它取作用域。
+%% 会话第一次绑定后就钉死在那把 key 上：别的 key 带同一个 session id → key_mismatch（403）。
+%% 查无此会话交给 beamai_mcp 回 404（客户端重新 initialize）。
 bind_mcp_session(Req, P) ->
     case cowboy_req:header(<<"mcp-session-id">>, Req) of
         undefined -> ok;
         Sid ->
             case beamai_mcp_session_registry:lookup(Sid) of
-                {ok, Pid} -> bosun_identity:bind(Pid, P);
+                {ok, Pid} -> bosun_identity:bind(Pid, P, Sid);
                 {error, _} -> ok
             end
     end.
+
+%% CSRF 纵深防御：Cookie 会话的写请求（非 GET / HEAD / OPTIONS）必须带 `X-Bosun-Request'
+%% 头。跨站页面加不了自定义头（会触发 CORS 预检，而 /api 不回 CORS 头），SameSite=Lax
+%% 挡不住同站（别的端口 / 子域）发起的请求，这个头能挡。前端 axios 统一加；Bearer key 不受影响。
+csrf_check(api_key, _Req, _P) -> ok;
+csrf_check(_Mode, Req, #{via := session}) ->
+    case cowboy_req:method(Req) of
+        M when M =:= <<"GET">>; M =:= <<"HEAD">>; M =:= <<"OPTIONS">> -> ok;
+        _ ->
+            case cowboy_req:header(<<"x-bosun-request">>, Req) of
+                undefined -> {error, csrf};
+                _ -> ok
+            end
+    end;
+csrf_check(_, _, _) -> ok.
 
 reply_unauthorized(Req, Mode, Reason) ->
     {Status, Body} = bosun_web_api:error_to_http(unauthorized),

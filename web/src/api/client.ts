@@ -17,9 +17,10 @@ export class ApiError extends Error {
   }
 }
 
+// X-Bosun-Request：Cookie 会话的写请求必须带（后端 CSRF 纵深防御）；跨站页面加不了自定义头
 export const client = axios.create({
   baseURL: '/api/v1',
-  headers: { 'Content-Type': 'application/json' },
+  headers: { 'Content-Type': 'application/json', 'X-Bosun-Request': '1' },
 });
 
 // 这些请求的 401 由调用方自己处理（登录页显示错误、AuthGate 客户端跳转），其余 401 = 会话失效 → 回登录页

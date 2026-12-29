@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MoreHorizontal, Pencil, ShieldCheck, UserCheck, UserRound, UserX } from 'lucide-react';
+import { KeyRound, MoreHorizontal, Pencil, ShieldCheck, UserCheck, UserRound, UserX } from 'lucide-react';
 import { updateUser, type User } from '@/api/auth';
 import { isApiError } from '@/api/client';
 import ConfirmDialog from '@/components/ConfirmDialog';
@@ -12,13 +12,15 @@ interface Props {
   user: User;
   isSelf: boolean;
   onEdit: () => void;
+  /** 打开该用户的 API Key 面板（查看 / 吊销） */
+  onKeys: () => void;
 }
 
 /**
  * 用户行菜单：编辑（原面板）+ 直接改角色 / 停用启用。后端保证组织里至少留一个启用的管理员（409 last_admin），
  * 这里把这种拒绝翻成中文；停用要确认（会踢掉对方全部会话）；不给自己停用（去面板里改）。
  */
-const UserRowMenu = ({ user, isSelf, onEdit }: Props) => {
+const UserRowMenu = ({ user, isSelf, onEdit, onKeys }: Props) => {
   const { enqueueSnackbar } = useSnackbar();
   const handleError = useApiError();
   const [confirmDisable, setConfirmDisable] = useState(false);
@@ -48,6 +50,7 @@ const UserRowMenu = ({ user, isSelf, onEdit }: Props) => {
         <DropdownMenuContent align="end" className="w-44">
           <DropdownMenuLabel className="truncate text-xs font-normal text-muted-foreground">{user.email}</DropdownMenuLabel>
           <DropdownMenuItem onSelect={onEdit}><Pencil className="size-4" />编辑 / 重置密码…</DropdownMenuItem>
+          <DropdownMenuItem onSelect={onKeys}><KeyRound className="size-4" />API Key…</DropdownMenuItem>
           <DropdownMenuSeparator />
           {user.role === 'member'
             ? <DropdownMenuItem onSelect={() => void apply({ role: 'admin' }, `${user.name} 已设为管理员`)}><ShieldCheck className="size-4" />设为管理员</DropdownMenuItem>
@@ -60,7 +63,7 @@ const UserRowMenu = ({ user, isSelf, onEdit }: Props) => {
       <ConfirmDialog
         open={confirmDisable}
         title={`停用 ${user.name}？`}
-        message={<>停用后 {user.email} 立刻被登出、不能再登录；任务、Feedback 与署名都保留，随时可以再启用。</>}
+        message={<>停用后 {user.email} 立刻被登出、不能再登录，API Key 与 MCP 会话同时失效；任务、Feedback 与署名都保留，随时可以再启用（没吊销的 key 会恢复，要彻底作废请在「API Key…」里吊销）。</>}
         confirmText="停用"
         danger
         busy={busy}

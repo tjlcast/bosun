@@ -6,6 +6,9 @@
 -include_lib("common_test/include/ct.hrl").
 -include_lib("stdlib/include/assert.hrl").
 
+%% Cookie 会话的写请求要带的 CSRF 头（前端 axios 统一加）
+-define(CSRF, {"x-bosun-request", "1"}).
+
 -export([all/0, init_per_suite/1, end_per_suite/1, init_per_testcase/2, end_per_testcase/2]).
 -export([rest_chain/1, rest_errors/1, static_fallback/1, mcp_end_to_end/1, auth_flow/1, org_isolation/1, rate_limits/1,
          milestones/1]).
@@ -264,9 +267,33 @@ mcp_end_to_end(Config) ->
     {200, _, PromptBody} = mcp_post(Url, S, rpc(11, <<"prompts/get">>,
         #{<<"name">> => <<"work_on_task">>, <<"arguments">> => #{<<"task_id">> => <<"E2E-1">>}})),
     #{<<"result">> := #{<<"messages">> := [#{<<"role">> := <<"user">>}]}} = json:decode(PromptBody),
-    %% 撤销 key：同一会话下一个请求就 401
+    %% 会话钉死在建立它的 key 上：同一用户的另一把 key 带这个 session id → 403，原会话照常
+    {201, #{<<"key">> := Key2}} = req(post, Config, "/api/v1/keys", #{<<"name">> => <<"ct2">>}),
+    Auth2 = {"authorization", "Bearer " ++ binary_to_list(Key2)},
+    %% 只读 key 也能连 MCP（以前 POST /mcp 落进「未登记写方法要 manage」，initialize 就 403）；
+    %% 写工具在 MCP 层按 scope 拒绝
+    {200, HdrsRO, _} = mcp_post(Url, [Auth2], Init),
+    SRO = [{"mcp-session-id", proplists:get_value("mcp-session-id", HdrsRO)}, Auth2],
+    {ok, #{<<"projects">> := [_]}} = call(Url, SRO, 40, <<"list_projects">>, #{}),
+    {error, <<"forbidden_scope", _/binary>>} = call(Url, SRO, 41, <<"create_task">>, #{<<"project_key">> => <<"E2E">>, <<"title">> => <<"ro">>}),
+    {403, _, MismatchBody} = mcp_post(Url, [{"mcp-session-id", Sid}, Auth2], rpc(13, <<"tools/list">>, #{})),
+    ?assertMatch(#{<<"error">> := <<"mcp_session_key_mismatch">>}, json:decode(MismatchBody)),
+    {ok, #{<<"user">> := #{<<"name">> := <<"Alice">>}}} = call(Url, S, 14, <<"whoami">>, #{}),
+    %% 撤销 key：同一会话下一个请求就 401；会话本身也被终止（换有效 key 带旧 session id → 404）
     {204, _} = req(delete, Config, "/api/v1/keys/" ++ binary_to_list(KeyId)),
     {401, _, _} = mcp_post(Url, S, rpc(12, <<"tools/list">>, #{})),
+    {404, _, _} = mcp_post(Url, [{"mcp-session-id", Sid}, Auth2], rpc(15, <<"tools/list">>, #{})),
+    %% 管理员吊销：会话同样立即终止
+    {200, Hdrs2, _} = mcp_post(Url, [Auth2], Init),
+    Sid2 = proplists:get_value("mcp-session-id", Hdrs2),
+    S2 = [{"mcp-session-id", Sid2}, Auth2],
+    {200, _, _} = mcp_post(Url, S2, rpc(16, <<"tools/list">>, #{})),
+    #{<<"id">> := AliceId0} = ?config(user, Config),
+    {200, #{<<"keys">> := MyKeys}} = req(get, Config, "/api/v1/users/" ++ binary_to_list(AliceId0) ++ "/keys"),
+    [Kid2] = [Id || #{<<"id">> := Id, <<"name">> := <<"ct2">>} <- MyKeys],
+    {200, #{<<"status">> := <<"revoked">>}} =
+        req(delete, Config, "/api/v1/users/" ++ binary_to_list(AliceId0) ++ "/keys/" ++ binary_to_list(Kid2)),
+    {401, _, _} = mcp_post(Url, S2, rpc(17, <<"tools/list">>, #{})),
     ok.
 
 %% 注册 / 登录 / 登出 / me / 改密 / 用户管理 / key
@@ -319,7 +346,7 @@ auth_flow(Config) ->
     {400, #{<<"field">> := <<"current">>}} = req(post, Bob, "/api/v1/auth/password", #{<<"current">> => <<"wrong">>, <<"new">> => <<"newpass123">>}),
     {400, #{<<"field">> := <<"password">>}} = req(post, Bob, "/api/v1/auth/password", #{<<"current">> => <<"reset1234">>, <<"new">> => <<"x">>}),
     {ok, {{_, 204, _}, PwHeaders, _}} =
-        httpc:request(post, {Base ++ "/api/v1/auth/password", [cookie_header(Bob)], "application/json",
+        httpc:request(post, {Base ++ "/api/v1/auth/password", [cookie_header(Bob), ?CSRF], "application/json",
                              bosun_json:encode(#{<<"current">> => <<"reset1234">>, <<"new">> => <<"newpass123">>})},
                       [], [{body_format, binary}]),
     {401, _} = req(get, BobElsewhere, "/api/v1/auth/me"),
@@ -382,6 +409,40 @@ auth_flow(Config) ->
     Star = [{base, Base}, {auth, {"authorization", "Bearer " ++ binary_to_list(StarKey)}}],
     {200, #{<<"projects">> := [_]}} = req(get, Star, "/api/v1/projects"),
     {200, #{<<"tasks">> := [_]}} = req(get, Bob1, "/api/v1/projects/KEYS/tasks"),
+    %% 管理员管成员的 key：成员自己不能用这组接口；列表含已撤销；吊销一把 / 全部后立即 401；
+    %% 被管理员吊销的 key 在主人列表里标出来，主人也不能再轮换
+    BobKeys = "/api/v1/users/" ++ binary_to_list(BobId) ++ "/keys",
+    {403, #{<<"error">> := <<"forbidden">>}} = req(get, Bob1, BobKeys),
+    {200, #{<<"keys">> := AdminView}} = req(get, Config, BobKeys),
+    ?assertEqual(4, length(AdminView)),   %% laptop（已撤销）、write-only、rw、star
+    [RWId] = [Id || #{<<"id">> := Id, <<"name">> := <<"rw">>} <- AdminView],
+    {404, _} = req(delete, Config, BobKeys ++ "/k-nope"),
+    {200, #{<<"status">> := <<"revoked">>, <<"revoked_by_admin">> := true}} = req(delete, Config, BobKeys ++ "/" ++ binary_to_list(RWId)),
+    {401, _} = req(get, RW, "/api/v1/auth/me"),
+    {200, #{<<"keys">> := BobView}} = req(get, Bob1, "/api/v1/keys"),
+    [#{<<"revoked_by_admin">> := true, <<"revoked_by">> := AliceId}] = [K1 || #{<<"id">> := I} = K1 <- BobView, I =:= RWId],
+    [#{<<"revoked_by_admin">> := false}] = [K1 || #{<<"id">> := I} = K1 <- BobView, I =:= Kid],
+    {404, _} = req(post, Bob1, "/api/v1/keys/" ++ binary_to_list(RWId) ++ "/rotate", #{}),
+    {200, #{<<"revoked">> := Revoked}} = req(delete, Config, BobKeys),
+    ?assertEqual(2, length(Revoked)),   %% write-only + star
+    {401, _} = req(get, Star, "/api/v1/auth/me"),
+    {401, _} = req(get, WOnly, "/api/v1/auth/me"),
+    {200, #{<<"revoked">> := []}} = req(delete, Config, BobKeys),
+    %% 只读的管理员 key 不能盘点 / 吊销成员 key（要 manage）
+    {201, #{<<"key">> := AdminRO}} = req(post, Config, "/api/v1/keys", #{<<"name">> => <<"admin-ro">>}),
+    AdminROB = [{base, Base}, {auth, {"authorization", "Bearer " ++ binary_to_list(AdminRO)}}],
+    {403, #{<<"error">> := <<"forbidden_scope">>}} = req(get, AdminROB, BobKeys),
+    {403, #{<<"error">> := <<"forbidden_scope">>}} = req(delete, AdminROB, BobKeys),
+    %% 别的组织的管理员看不到 / 撤不了
+    Xavier = login(Base, <<"x@y.io">>, <<"password1">>),
+    {404, _} = req(get, Xavier, BobKeys),
+    {404, _} = req(delete, Xavier, BobKeys),
+    %% CSRF：Cookie 会话的写请求不带 X-Bosun-Request → 403；Bearer 不受影响
+    {ok, {{_, 403, _}, _, CsrfBody}} =
+        httpc:request(post, {Base ++ "/api/v1/keys", [cookie_header(Bob1)], "application/json",
+                             bosun_json:encode(#{<<"name">> => <<"csrf">>})}, [], [{body_format, binary}]),
+    ?assertMatch(#{<<"error">> := <<"csrf_header_missing">>}, json:decode(CsrfBody)),
+    {ok, {{_, 200, _}, _, _}} = httpc:request(get, {Base ++ "/api/v1/keys", [cookie_header(Bob1)]}, [], [{body_format, binary}]),
     %% 登出：cookie 失效
     {204, _} = req(post, Bob1, "/api/v1/auth/logout"),
     {401, _} = req(get, Bob1, "/api/v1/auth/me"),
@@ -601,7 +662,7 @@ cookie_header(Config) ->
 auth_headers(Config) ->
     case {proplists:get_value(auth, Config), proplists:get_value(cookie, Config)} of
         {undefined, undefined} -> [];
-        {undefined, _} -> [cookie_header(Config)];
+        {undefined, _} -> [cookie_header(Config), ?CSRF];
         {Auth, _} -> [Auth]
     end.
 

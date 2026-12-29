@@ -23,7 +23,7 @@ org        id (o<N>)   name · created_by · created_at · updated_at
 user       id (u<N>)   org_id* · email* (小写，全局唯一) · name (显示名，组织内唯一) · password (哈希元组)
                        · role (admin|member) · status (active|disabled) · created_at · updated_at · last_login_at
 session    id (sha256(token))   user_id* · created_at · expires_at · last_seen_at
-api_key    id (k<N>)   user_id* · hash* (sha256(key)) · name · prefix (bsk_xxxxxx，展示用) · created_at · rotated_at · last_used_at · revoked_at
+api_key    id (k<N>)   user_id* · hash* (sha256(key)) · name · prefix (bsk_xxxxxx，展示用) · created_at · rotated_at · last_used_at · revoked_at · revoked_by（0.1.8）
 email_code email       code (6 位) · purpose (register) · expires_at (15 分钟) · attempts · sent_at
 project    + org_id*   （undefined = 升级前的孤儿项目）
 filter     + org_id*
@@ -34,7 +34,7 @@ actor      + org_id · user_id   （人 = 用户本人；Agent = 用的哪把 ke
 
 - 密码：`crypto:pbkdf2_hmac(sha256, Pw, Salt, 120000, 32)`，存 `{pbkdf2_sha256, Iter, Salt, Hash}`；比较用 `crypto:hash_equals/2`。最短 8 位。
 - 会话 token：32 字节随机，base64url；表里只存 sha256。30 天不活动过期；登录时顺手清掉该用户过期会话。
-- API Key：`bsk_` + 40 位十六进制（20 字节随机）。**只在创建 / 轮换时返回一次**；表里存 sha256 与前缀。撤销 = 写 `revoked_at`，不删（历史可查）。轮换只替换秘密值并保留权限配置与 `created_at`，写 `rotated_at` 并清空 `last_used_at`；旧秘密值立即失效。`last_used_at` 每分钟最多写一次。
+- API Key：`bsk_` + 40 位十六进制（20 字节随机）。**只在创建 / 轮换时返回一次**；表里存 sha256 与前缀。撤销 = 写 `revoked_at` 与 `revoked_by`（撤销人 user id），不删（历史可查）。撤销有两条路：主人自己撤，或**本组织管理员吊销**（0.1.8）；两者都是终态，不能轮换、不能恢复。`revoked_by` 不是主人 = 管理员吊销，`to_map` 回 `revoked_by_admin`，主人的列表显示「管理员已吊销」。`status` 为 `active` / `revoked` / `expired`（过期的 key 认证本来就失败，列表不再显示成「有效」）。轮换只替换秘密值并保留权限配置与 `created_at`，写 `rotated_at` 并清空 `last_used_at`；旧秘密值立即失效。`last_used_at` 每分钟最多写一次。
   - `scopes`：`read` / `write` / `manage` 的有序集合；新 key 缺省只读。`*` 与缺失 `scopes` 的旧 key 表示全量权限；三者互不隐含（只有 `write` 的 key 不能读）。`identify` / `whoami`（REST 的 `GET /auth/me`）始终可用。MCP 与 REST 同一套判断，见 §4.1。
   - `project_keys`：项目 key 白名单；`undefined` / 空列表 / 含 `*` 表示组织内全部项目。不可见项目按 `not_found` 处理——任务、检索、BQL 之外，项目列表 / 详情 / 修改与导出也只给白名单里的（`bosun_scope:project_allowed/1`）。
   - `last_used_at`、会话的 `last_seen_at`、用户的 `last_login_at` 都在事务里**重读再写**：脏写整条记录会把并发的撤销 / 轮换 / 登出 / 停用覆盖回去（撤销了的 key 又活过来）。
@@ -51,7 +51,7 @@ actor      + org_id · user_id   （人 = 用户本人；Agent = 用的哪把 ke
 | `bosun_user` | `create/2`（管理员建） · `get/1` · `list/1` · `update/3` · `authenticate(Email, Pw)` · `change_password/3` · `to_map/1` |
 | `bosun_password` | `hash/1` · `verify/2` · `validate/1` |
 | `bosun_session` | `create/1` → token · `lookup/1` → principal · `delete/1` |
-| `bosun_api_key` | `create(UserId, Name)` → 含明文 key · `rotate/2` → 新明文 + 保留配置 · `list/1` · `revoke/2` · `authenticate/1` → principal |
+| `bosun_api_key` | `create(UserId, Name)` → 含明文 key · `rotate/2` → 新明文 + 保留配置 · `list/1` · `revoke/2` · `authenticate/1` → principal · 管理员：`list_for_admin/2` · `admin_revoke/4` · `admin_revoke_all/3`（只限本组织成员，别的组织 = not_found） |
 | `bosun_email_code` | 验证码的生成 / 校验 / 限流；`peek/1` 只给测试 |
 | `bosun_mailer` | `send(To, Subject, Text)`：配置了 SMTP 走 `gen_smtp_client:send_blocking`，否则 `logger:notice` 打印（`mode/0` → `smtp | log`） |
 
@@ -81,7 +81,7 @@ actor      + org_id · user_id   （人 = 用户本人；Agent = 用的哪把 ke
 | `auth` | 路由 | 规则 |
 |---|---|---|
 | `public` | `/api/v1/auth/*`（除 me / logout / password）、`/api/v1/workflow.md`、静态文件 | 不查 |
-| `api_key` | `/mcp` | 只认 Bearer；通过后若带 `mcp-session-id` 就 `bosun_identity:bind(ServerPid, Principal)` |
+| `api_key` | `/mcp` | 只认 Bearer；通过后若带 `mcp-session-id` 就 `bosun_identity:bind(ServerPid, Principal, Sid)`；会话已绑别的 key → 403 `mcp_session_key_mismatch` |
 | 缺省 | 其余 `/api/v1/*` | Cookie 会话或 Bearer；通过后 `bosun_scope:set(P)`，并放进 `Req` 的 `bosun_principal` |
 | `admin` | `/api/v1/users*`、`/api/v1/org`、`/api/v1/export`、`/api/v1/import` | 同上且 role = admin，否则 403 |
 
@@ -108,13 +108,22 @@ PATCH  /api/v1/users/:id  {name, role, status, password}                       �
 GET    /api/v1/keys · POST {name, scopes?, project_keys?, expires_at?} → 201 {key: "bsk_...", ...}（仅此一次）
 POST   /api/v1/keys/:id/rotate                                                   → 201 {key: "bsk_...", ...}（仅此一次）
 DELETE /api/v1/keys/:id                                                        → 204（撤销）
+GET    /api/v1/users/:id/keys                                                  （admin，Bearer 要 manage）→ 200 {keys}（含已撤销，无明文）
+DELETE /api/v1/users/:id/keys/:kid                                             （admin）→ 200 key（吊销一把）
+DELETE /api/v1/users/:id/keys                                                  （admin）→ 200 {revoked: [key]}（吊销全部有效 key）
 ```
+
+撤销 / 轮换 / 管理员吊销 / 停用用户后，web 层调 `bosun_identity:drop_sessions({key, Kid} | {user, Uid})` **立即终止**相关 MCP 会话（registry 删会话，SSE 推送流一并关掉），不必等下一次请求才 401。停用用户只让 key 暂时失效，再启用时没吊销的 key 会恢复——离职 / 设备丢失要显式吊销。
+
+**CSRF（0.1.8）**：Cookie 会话的写请求（非 GET / HEAD / OPTIONS）必须带 `X-Bosun-Request` 头，否则 403 `csrf_header_missing`。SameSite=Lax 挡得住跨站，挡不住同站（同主机别的端口 / 兄弟子域）发起的表单 POST；跨源页面要加自定义头就得过 CORS 预检，而 `/api` 不回 CORS 头。前端 axios 统一加这个头；Bearer key 不受影响。
 
 错误新增：`unauthorized`(401) · `forbidden_role`(403) · `{invalid, email | password | code | ...}`(400) · `{conflict, email | name}`(409) · `code_expired` / `code_mismatch`(400) · `too_many_requests`(429) · `last_admin`(409) · `user_disabled`(403)。
 
 ### 4.3 MCP
 
-- 无 key：401。key 撤销 / 用户停用：下一个请求起 401（每个请求都验）。
+- 无 key：401。key 撤销 / 用户停用：下一个请求起 401（每个请求都验），且已建立的会话被主动终止（0.1.8，见 4.2）。
+- 会话钉死在建立它的 key 上（0.1.8）：第一次绑定记下 `key_id`；之后别的 key（哪怕同一用户）带同一个 `mcp-session-id` → 403 `mcp_session_key_mismatch`，原绑定不变。以前每个请求都会把会话主体改成当前 key 的主人。
+- 没绑主体的会话**缺省拒绝**工具 / 资源 / 提示（0.1.8，`unauthorized: this MCP session is not bound…`）：系统作用域看得到所有组织，正常走 /mcp 不会出现，这是兜底；纯领域测试 / shell 用 `{bosun_mcp, allow_unbound_session, true}` 放行。
 - `bosun_identity` 身份里多 `user`（主体）；`identify` 不覆盖它。`whoami` 返回 `user: {id, name, email, org}`。
 - `bosun_mcp:tools/0` 给每个 handler 套一层：调用前 `bosun_scope:set(主体)`，并按工具检查 key scope。资源 / 提示按 `read` 授权；错误返回 `forbidden_scope`。
 - 已绑定主体的 MCP 会话不能在参数里传 `actor` / `author` 冒名；返回 `forbidden_actor_override`。系统作用域（运维脚本 / 纯领域测试）保持旧兼容。
@@ -146,7 +155,7 @@ DELETE /api/v1/keys/:id                                                        �
 | `/login` | 邮箱 + 密码；链接到注册 |
 | `/register` | 两步：① 邮箱 → 发码（提示 `delivery = log` 时去看服务端日志）② 验证码 + 组织名 + 显示名 + 密码 |
 | `/account` | 显示名 / 改密；**API Key**：列表（前缀、名字、权限、项目范围、创建 / 最近使用、状态）、新建（权限预设、项目白名单、过期时间；SidePanel，成功后整串只显示一次并可复制）、撤销（ConfirmDialog） |
-| `/org` | admin：组织名；用户表（邮箱、名字、角色、状态、最近登录）；新建 / 编辑用户 SidePanel |
+| `/org` | admin：组织名；用户表（邮箱、名字、角色、状态、最近登录）；新建 / 编辑用户 SidePanel；行菜单「API Key…」查看成员的 key（前缀、权限、项目、最近使用、状态）并吊销一把 / 全部（0.1.8） |
 
 - `api/auth.ts`：`useMe()`（SWR `/auth/me`）；axios 401 拦截 → 跳 `/login?next=...`（登录 / 注册页除外）。
 - `AuthGate` 包住 `MainLayout`：未登录跳登录；`useMe` 加载中显示进度条。

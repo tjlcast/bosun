@@ -141,6 +141,12 @@ error_to_http(forbidden_role) ->
     {403, #{<<"error">> => <<"forbidden">>, <<"message">> => <<"organization admin only">>}};
 error_to_http({forbidden_scope, What}) ->
     {403, #{<<"error">> => <<"forbidden_scope">>, <<"message">> => <<"missing required scope: ", What/binary>>}};
+error_to_http(mcp_session_key_mismatch) ->
+    {403, #{<<"error">> => <<"mcp_session_key_mismatch">>,
+            <<"message">> => <<"this MCP session belongs to another API key; initialize a new session">>}};
+error_to_http(csrf_header_missing) ->
+    {403, #{<<"error">> => <<"csrf_header_missing">>,
+            <<"message">> => <<"cookie-authenticated writes must send the X-Bosun-Request header">>}};
 error_to_http(forbidden_actor_override) ->
     {403, #{<<"error">> => <<"forbidden_actor_override">>, <<"message">> => <<"this API key cannot override actor or author">>}};
 error_to_http(invalid_credentials) ->

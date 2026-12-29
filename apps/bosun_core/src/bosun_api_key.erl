@@ -1,12 +1,18 @@
 %%%-------------------------------------------------------------------
 %%% @doc 用户的 API key（MCP / REST 的 Bearer）。明文 `bsk_<40 hex>' 只在创建时返回一次，
-%%% 表里存 sha256 与展示用前缀。撤销写 `revoked_at'，不删。
+%%% 表里存 sha256 与展示用前缀。撤销写 `revoked_at' / `revoked_by'，不删。
+%%%
+%%% 撤销有两条路：主人自己撤（`revoke/2'），或本组织管理员吊销（`admin_revoke/4'、
+%%% `admin_revoke_all/3'）。两者都是终态：撤销后不能轮换、不能恢复；`revoked_by' 记下是谁撤的，
+%%% 不是主人本人就是管理员吊销（主人的 key 列表据此提示）。已建立的 MCP 会话由 web 层另行踢掉
+%%% （`bosun_identity:drop_sessions/1'），本模块不依赖 MCP。
 %%%-------------------------------------------------------------------
 -module(bosun_api_key).
 
 -include("bosun.hrl").
 
 -export([create/2, create/3, rotate/2, list/1, revoke/2, authenticate/1, to_map/1]).
+-export([list_for_admin/2, admin_revoke/4, admin_revoke_all/3]).
 
 -define(PREFIX, <<"bsk_">>).
 -define(TOUCH_MS, 60 * 1000).
@@ -87,7 +93,7 @@ revoke(UserId, Id) ->
     Res = bosun_store:transaction(fun() ->
         case mnesia:read(api_key, Id, write) of
             [#api_key{user_id = UserId, revoked_at = undefined} = K] ->
-                K1 = K#api_key{revoked_at = bosun_util:now_ms()},
+                K1 = K#api_key{revoked_at = bosun_util:now_ms(), revoked_by = UserId},
                 ok = mnesia:write(K1),
                 K1;
             [#api_key{user_id = UserId} = K] -> K;
@@ -97,6 +103,57 @@ revoke(UserId, Id) ->
     case Res of
         {ok, K} -> {ok, to_map(K)};
         {error, _} = E -> E
+    end.
+
+%% @doc 管理员看本组织某个成员的 key（含已撤销）。别的组织的用户按不存在处理。
+-spec list_for_admin(binary(), binary()) -> {ok, [map()]} | {error, not_found}.
+list_for_admin(OrgId, UserId) ->
+    case mnesia:dirty_read(user, UserId) of
+        [#user{org_id = OrgId}] -> list(UserId);
+        _ -> {error, not_found}
+    end.
+
+%% @doc 管理员吊销本组织成员的一把 key。key 不属于该用户 / 用户不在本组织 → not_found；
+%% 已撤销的幂等返回（`revoked_by' 保持第一次撤销的人）。
+-spec admin_revoke(binary(), binary(), binary(), binary()) -> {ok, map()} | {error, not_found}.
+admin_revoke(OrgId, AdminId, UserId, Id) ->
+    Res = bosun_store:transaction(fun() ->
+        ok = member_of(OrgId, UserId),
+        case mnesia:read(api_key, Id, write) of
+            [#api_key{user_id = UserId, revoked_at = undefined} = K] ->
+                K1 = K#api_key{revoked_at = bosun_util:now_ms(), revoked_by = AdminId},
+                ok = mnesia:write(K1),
+                K1;
+            [#api_key{user_id = UserId} = K] -> K;
+            _ -> bosun_store:abort(not_found)
+        end
+    end),
+    case Res of
+        {ok, K} -> {ok, to_map(K)};
+        {error, _} = E -> E
+    end.
+
+%% @doc 管理员一次吊销某成员**全部**有效 key（离职 / 设备丢失）。返回这次吊销的 key。
+-spec admin_revoke_all(binary(), binary(), binary()) -> {ok, [map()]} | {error, not_found}.
+admin_revoke_all(OrgId, AdminId, UserId) ->
+    Res = bosun_store:transaction(fun() ->
+        ok = member_of(OrgId, UserId),
+        Now = bosun_util:now_ms(),
+        [begin
+             K1 = K#api_key{revoked_at = Now, revoked_by = AdminId},
+             ok = mnesia:write(K1),
+             K1
+         end || #api_key{revoked_at = undefined} = K <- mnesia:index_read(api_key, UserId, #api_key.user_id)]
+    end),
+    case Res of
+        {ok, Ks} -> {ok, [to_map(K) || K <- Ks]};
+        {error, _} = E -> E
+    end.
+
+member_of(OrgId, UserId) ->
+    case mnesia:read(user, UserId) of
+        [#user{org_id = OrgId}] -> ok;
+        _ -> bosun_store:abort(not_found)
     end.
 
 %% @doc Bearer 明文 → 主体。撤销 / 用户停用 / 不存在都是 unauthorized。
@@ -132,7 +189,20 @@ to_map(#api_key{} = K) ->
       <<"rotated_at">> => opt_time(K#api_key.rotated_at),
       <<"last_used_at">> => opt_time(K#api_key.last_used_at),
       <<"revoked_at">> => opt_time(K#api_key.revoked_at),
-      <<"status">> => case K#api_key.revoked_at of undefined -> <<"active">>; _ -> <<"revoked">> end}.
+      <<"revoked_by">> => K#api_key.revoked_by,
+      <<"revoked_by_admin">> => K#api_key.revoked_at =/= undefined
+                                andalso K#api_key.revoked_by =/= undefined
+                                andalso K#api_key.revoked_by =/= K#api_key.user_id,
+      <<"status">> => status(K)}.
+
+%% 过期的 key 认证一律失败，列表里也别再显示「有效」
+status(#api_key{revoked_at = R}) when R =/= undefined -> <<"revoked">>;
+status(#api_key{expires_at = E}) when is_integer(E) ->
+    case E =< bosun_util:now_ms() of
+        true -> <<"expired">>;
+        false -> <<"active">>
+    end;
+status(_) -> <<"active">>.
 
 opt_time(undefined) -> undefined;
 opt_time(T) -> bosun_json:iso8601(T).

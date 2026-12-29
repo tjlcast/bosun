@@ -16,6 +16,8 @@ const key = {
   rotated_at: '',
   last_used_at: null,
   revoked_at: null,
+  revoked_by: null,
+  revoked_by_admin: false,
   status: 'active' as const,
   key: 'bsk_secret',
 };

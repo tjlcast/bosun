@@ -23,7 +23,12 @@ tools() ->
                        ++ bosun_mcp_query_tools:tools()].
 
 %% 工具 / 资源 / 提示都在会话进程里执行：调用前把该会话绑定的主体（API key 的主人）设成
-%% 数据作用域，并检查 key 的 scopes。系统作用域（纯领域测试 / shell）保持原行为。
+%% 数据作用域，并检查 key 的 scopes。
+%%
+%% 没绑主体的会话 = 系统作用域（看得到所有组织），所以**缺省拒绝**：/mcp 每个带 session id 的
+%% 请求都会先在 bosun_web_auth 里绑定，正常走不到这里；万一 beamai_mcp 将来允许 initialize
+%% 同一请求里带工具调用之类，也不会漏成跨组织读写。纯领域测试 / shell 设
+%% `{bosun_mcp, allow_unbound_session, true}' 放行。
 scoped(#mcp_tool{handler = Handler} = Tool) ->
     Name = Tool#mcp_tool.name,
     Tool#mcp_tool{handler = fun(Args) ->
@@ -55,7 +60,11 @@ scoped(#mcp_prompt{handler = Handler} = Prompt) ->
     end}.
 
 %% Key scope 模型：read 是所有可见性入口，write 覆盖任务协作，manage 覆盖项目与 filter。
-authorize_tool(_Name, undefined) -> ok;
+authorize_tool(_Name, undefined) ->
+    case application:get_env(bosun_mcp, allow_unbound_session, false) of
+        true -> ok;
+        false -> {error, error_to_text(unbound_session)}
+    end;
 authorize_tool(Name, P) ->
     Scope = case Name of
         <<"identify">> -> none;
@@ -264,6 +273,8 @@ error_to_text({invalid, Field, Why}) ->
 error_to_text({forbidden_scope, Scope}) ->
     <<"forbidden_scope: this API key lacks the ", Scope/binary,
       " scope; create another key with the required permission">>;
+error_to_text(unbound_session) ->
+    <<"unauthorized: this MCP session is not bound to an API key; reconnect with Authorization: Bearer <key>">>;
 error_to_text(forbidden_actor_override) ->
     <<"forbidden_actor_override: this API key cannot pass actor or author; call identify once and omit those arguments">>;
 error_to_text({invalid_transition, From, To}) ->
